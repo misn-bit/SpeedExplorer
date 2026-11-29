@@ -23,7 +23,6 @@ public partial class MainForm
         private bool _sidebarImageColored;
         private Font? _emojiFont;
         private string? _emojiFontKey;
-        private readonly Dictionary<(string Emoji, int Dpi), int> _emojiWidths = new();
 
         private TreeNode? _hoveredNode;
         private string? _dragPath;
@@ -197,7 +196,6 @@ public partial class MainForm
                 _emojiFont?.Dispose();
                 _emojiFont = null;
                 _emojiFontKey = null;
-                _emojiWidths.Clear();
                 tree.ImageList = null;
                 DisposeSidebarImageResources();
                 _sidebarImageKeys.Clear();
@@ -772,32 +770,28 @@ public partial class MainForm
 
             var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding |
                         TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping;
-            if (TryGetSidebarEmojiPrefix(text, out var emoji, out int prefixLength))
+            if (TryGetSidebarEmojiPrefix(text, out _, out int prefixLength))
             {
                 if (emojiMode)
                 {
-                    var emojiFont = GetSidebarEmojiFont(tree.Font);
-                    TextRenderer.DrawText(e.Graphics, emoji, emojiFont, textRect, textColor, flags);
-
-                    int emojiWidth = GetSidebarEmojiWidth(e.Graphics, emoji, emojiFont);
-                    int nameOffset = emojiWidth + _owner.Scale(3);
-                    var nameRect = new Rectangle(
-                        textRect.X + nameOffset,
-                        textRect.Y,
-                        Math.Max(0, textRect.Width - nameOffset),
-                        textRect.Height);
-                    text = text.Substring(prefixLength);
-                    TextRenderer.DrawText(e.Graphics, text, tree.Font, nameRect, textColor, flags);
+                    EmojiTextRenderer.Draw(
+                        e.Graphics,
+                        text,
+                        tree.Font,
+                        GetSidebarEmojiFont(tree.Font),
+                        textColor,
+                        textRect,
+                        flags);
                 }
                 else
                 {
                     text = text.Substring(prefixLength);
-                    TextRenderer.DrawText(e.Graphics, text, tree.Font, textRect, textColor, flags);
+                    DrawSidebarText(e.Graphics, text, tree.Font, textColor, textRect, flags);
                 }
             }
             else
             {
-                TextRenderer.DrawText(e.Graphics, text, tree.Font, textRect, textColor, flags);
+                DrawSidebarText(e.Graphics, text, tree.Font, textColor, textRect, flags);
             }
 
             // Ghost preview for dragged pinned item
@@ -857,21 +851,29 @@ public partial class MainForm
             return _emojiFont;
         }
 
-        private int GetSidebarEmojiWidth(Graphics graphics, string emoji, Font font)
+        private void DrawSidebarText(
+            Graphics graphics,
+            string text,
+            Font textFont,
+            Color color,
+            Rectangle bounds,
+            TextFormatFlags flags)
         {
-            var key = (emoji, (int)Math.Round(graphics.DpiX));
-            if (!_emojiWidths.TryGetValue(key, out int width))
+            if (EmojiTextRenderer.ContainsEmoji(text))
             {
-                const TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-                width = TextRenderer.MeasureText(
+                EmojiTextRenderer.Draw(
                     graphics,
-                    emoji,
-                    font,
-                    Size.Empty,
-                    measureFlags).Width;
-                _emojiWidths[key] = width;
+                    text,
+                    textFont,
+                    GetSidebarEmojiFont(textFont),
+                    color,
+                    bounds,
+                    flags);
             }
-            return width;
+            else
+            {
+                TextRenderer.DrawText(graphics, text, textFont, bounds, color, flags);
+            }
         }
 
         private void Sidebar_MouseMove(object? sender, MouseEventArgs e)

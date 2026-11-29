@@ -163,13 +163,14 @@ public partial class ImageViewerForm
         Action<ImageAiJobResult>? progressCallback = null)
     {
         string imagePath = job.ImagePath;
-        string? model = job.ModelId;
+        string? ocrModel = job.OcrModelId;
+        string? translationModel = job.TranslationModelId ?? ocrModel;
 
         if (job.ManualSnippets.Count > 0)
         {
             var baseOcr = GetBestBaseOcrForImage(imagePath);
-            var existingTranslation = GetBestSavedTranslationForImage(imagePath);
-            var (manualBlocks, detectedLanguage) = await ExtractManualOcrBlocksAsync(job.ManualSnippets, model ?? "", job.UseOcrReasoning, job.SourceLanguageHint, job.OcrHint, cancellationToken);
+            var existingTranslation = GetBestSavedTranslationForImage(imagePath, translationModel);
+            var (manualBlocks, detectedLanguage) = await ExtractManualOcrBlocksAsync(job.ManualSnippets, ocrModel ?? "", job.UseOcrReasoning, job.SourceLanguageHint, job.OcrHint, cancellationToken);
             if (manualBlocks.Count == 0)
             {
                 return new ImageAiJobResult
@@ -181,7 +182,7 @@ public partial class ImageViewerForm
             }
 
             var mergedOcr = MergeManualBlocksIntoOcr(baseOcr, manualBlocks, detectedLanguage);
-            SaveOcrResultToCache(imagePath, model, mergedOcr);
+            SaveOcrResultToCache(imagePath, ocrModel, mergedOcr);
             if (job.WithTranslation)
             {
                 progressCallback?.Invoke(new ImageAiJobResult
@@ -212,7 +213,7 @@ public partial class ImageViewerForm
                 job.TranslationContextHint,
                 job.UseMaximumEffortManualTranslation,
                 job.UseTranslationReasoning,
-                model,
+                translationModel,
                 cancellationToken);
             if (mergedTranslation == null)
             {
@@ -225,7 +226,7 @@ public partial class ImageViewerForm
                 };
             }
 
-            SaveTranslationToCache(imagePath, model, mergedOcr, mergedTranslation);
+            SaveTranslationToCache(imagePath, ocrModel, translationModel, mergedOcr, mergedTranslation);
             return new ImageAiJobResult
             {
                 ImagePath = imagePath,
@@ -239,12 +240,16 @@ public partial class ImageViewerForm
         LlmImageTextResult? ocr = null;
         bool usingSavedOcr = false;
 
-        if (job.WithTranslation && TryLoadSavedOcrEnvelope(imagePath, out var savedEnvelope) && savedEnvelope?.Result != null)
+        if (job.WithTranslation &&
+            TryLoadSavedOcrEnvelope(imagePath, out var savedEnvelope) &&
+            savedEnvelope?.Result != null &&
+            (!job.HasDedicatedOcrModel || string.Equals(savedEnvelope.ModelId, ocrModel, StringComparison.OrdinalIgnoreCase)))
         {
             ocr = CloneOcrResult(savedEnvelope.Result);
             if (!job.UseMaximumEffortManualTranslation &&
                 TryBuildSavedTranslation(savedEnvelope, out var savedTranslation) &&
                 savedTranslation != null &&
+                string.Equals(savedEnvelope.TranslationModelId, translationModel, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(
                     NormalizeLanguageKey(savedTranslation.TargetLanguage),
                     NormalizeLanguageKey(job.TargetLanguage),
@@ -266,7 +271,7 @@ public partial class ImageViewerForm
 
         if (!usingSavedOcr)
         {
-            ocr = await _llmService.ExtractImageTextAsync(imagePath, model, cancellationToken, useReasoning: job.UseOcrReasoning, sourceLanguageHint: job.SourceLanguageHint, ocrHint: job.OcrHint);
+            ocr = await _llmService.ExtractImageTextAsync(imagePath, ocrModel, cancellationToken, useReasoning: job.UseOcrReasoning, sourceLanguageHint: job.SourceLanguageHint, ocrHint: job.OcrHint);
             if (ocr == null)
             {
                 return new ImageAiJobResult
@@ -277,7 +282,7 @@ public partial class ImageViewerForm
                 };
             }
 
-            SaveOcrResultToCache(imagePath, model, ocr);
+            SaveOcrResultToCache(imagePath, ocrModel, ocr);
             if (job.WithTranslation)
             {
                 progressCallback?.Invoke(new ImageAiJobResult
@@ -320,7 +325,7 @@ public partial class ImageViewerForm
                 imagePath,
                 GetTranslationSourceLanguageHint(job.SourceLanguageHint, ocr.DetectedLanguage),
                 job.TranslationContextHint,
-                model,
+                translationModel,
                 cancellationToken,
                 useReasoning: job.UseTranslationReasoning)
             : await _llmService.TranslateTextBlocksAsync(
@@ -328,7 +333,7 @@ public partial class ImageViewerForm
                 job.TargetLanguage,
                 GetTranslationSourceLanguageHint(job.SourceLanguageHint, ocr.DetectedLanguage),
                 job.TranslationContextHint,
-                model,
+                translationModel,
                 cancellationToken,
                 useReasoning: job.UseTranslationReasoning);
         if (translation == null)
@@ -342,7 +347,7 @@ public partial class ImageViewerForm
             };
         }
 
-        SaveTranslationToCache(imagePath, model, ocr, translation);
+        SaveTranslationToCache(imagePath, ocrModel, translationModel, ocr, translation);
         return new ImageAiJobResult
         {
             ImagePath = imagePath,

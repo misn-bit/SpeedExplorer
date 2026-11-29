@@ -73,7 +73,7 @@ public partial class ImageViewerForm
 
     private async Task<(List<LlmImageTextBlock> Blocks, string DetectedLanguage)> ExtractManualOcrBlocksAsync(
         IReadOnlyList<ManualOcrSnippet> snippets,
-        string model,
+        string ocrModel,
         bool useOcrReasoning,
         string sourceLanguageHint,
         string ocrHint,
@@ -86,7 +86,7 @@ public partial class ImageViewerForm
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            string text = (await _llmService.ExtractSnippetTextAsync(snippets[i].TempPath, model, cancellationToken, useReasoning: useOcrReasoning, sourceLanguageHint: sourceLanguageHint, ocrHint: ocrHint))?.Trim() ?? "";
+            string text = (await _llmService.ExtractSnippetTextAsync(snippets[i].TempPath, ocrModel, cancellationToken, useReasoning: useOcrReasoning, sourceLanguageHint: sourceLanguageHint, ocrHint: ocrHint))?.Trim() ?? "";
             if (string.IsNullOrWhiteSpace(text))
                 continue;
 
@@ -128,7 +128,7 @@ public partial class ImageViewerForm
         string translationContextHint,
         bool useMaximumEffortManualTranslation,
         bool useTranslationReasoning,
-        string? model,
+        string? translationModel,
         CancellationToken cancellationToken)
     {
         var manualTexts = manualBlocks
@@ -153,7 +153,7 @@ public partial class ImageViewerForm
                 imagePath,
                 GetTranslationSourceLanguageHint(sourceLanguageHint, mergedOcr.DetectedLanguage),
                 translationContextHint,
-                model,
+                translationModel,
                 cancellationToken,
                 useReasoning: useTranslationReasoning);
         }
@@ -166,7 +166,7 @@ public partial class ImageViewerForm
 
         if (canAppendToSavedTranslation && manualTexts.Count > 0)
         {
-            var translatedManual = await TranslateManualBlocksAsync(manualTexts, targetLanguage, translationContextHint, model, useTranslationReasoning, cancellationToken);
+            var translatedManual = await TranslateManualBlocksAsync(manualTexts, targetLanguage, translationContextHint, translationModel, useTranslationReasoning, cancellationToken);
             if (translatedManual == null)
                 return null;
 
@@ -180,7 +180,7 @@ public partial class ImageViewerForm
             };
         }
 
-        var translatedAll = await TranslateManualBlocksAsync(allTexts, targetLanguage, translationContextHint, model, useTranslationReasoning, cancellationToken);
+        var translatedAll = await TranslateManualBlocksAsync(allTexts, targetLanguage, translationContextHint, translationModel, useTranslationReasoning, cancellationToken);
         if (translatedAll == null)
             return null;
 
@@ -196,7 +196,7 @@ public partial class ImageViewerForm
         IReadOnlyList<string> sourceBlocks,
         string targetLanguage,
         string translationContextHint,
-        string? model,
+        string? translationModel,
         bool useTranslationReasoning,
         CancellationToken cancellationToken)
     {
@@ -211,7 +211,7 @@ public partial class ImageViewerForm
                 continue;
             }
 
-            string? translated = await _llmService.TranslateSimpleTextAsync(source, targetLanguage, model, cancellationToken, useReasoning: useTranslationReasoning, contextHint: translationContextHint);
+            string? translated = await _llmService.TranslateSimpleTextAsync(source, targetLanguage, translationModel, cancellationToken, useReasoning: useTranslationReasoning, contextHint: translationContextHint);
             if (translated == null)
                 return null;
 
@@ -252,8 +252,30 @@ public partial class ImageViewerForm
         {
             string actionName = withTranslation ? "translation" : "OCR";
             SetAiBusy(HasQueuedAiWork(), $"Resolving model for queued {actionName}...");
-            string? model = await EnsureVisionModelAsync();
-            if (string.IsNullOrWhiteSpace(model))
+            string? dedicatedOcrModel = string.IsNullOrWhiteSpace(_settings.ImageViewerOcrModelName)
+                ? null
+                : _settings.ImageViewerOcrModelName.Trim();
+            string? ocrModel;
+            string? translationModel = null;
+            if (withTranslation && dedicatedOcrModel != null)
+            {
+                ocrModel = await EnsureVisionModelAsync(dedicatedOcrModel);
+                if (string.IsNullOrWhiteSpace(ocrModel))
+                {
+                    SetAiBusy(HasQueuedAiWork(), "OCR model selection cancelled");
+                    return;
+                }
+
+                translationModel = await EnsureTextModelAsync();
+            }
+            else
+            {
+                ocrModel = await EnsureVisionModelAsync(dedicatedOcrModel);
+                translationModel = ocrModel;
+            }
+
+            if (string.IsNullOrWhiteSpace(ocrModel) ||
+                (withTranslation && string.IsNullOrWhiteSpace(translationModel)))
             {
                 SetAiBusy(HasQueuedAiWork(), "Model selection cancelled");
                 return;
@@ -282,7 +304,9 @@ public partial class ImageViewerForm
                 SourceLanguageHint = _sourceLanguageHintBox.Text.Trim(),
                 OcrHint = _ocrHintBox.Text.Trim(),
                 TranslationContextHint = withTranslation ? _translationContextHintBox.Text.Trim() : "",
-                ModelId = model,
+                OcrModelId = ocrModel,
+                TranslationModelId = translationModel,
+                HasDedicatedOcrModel = dedicatedOcrModel != null,
                 ManualSnippets = manualSnippets ?? new List<ManualOcrSnippet>()
             };
 

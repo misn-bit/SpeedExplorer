@@ -113,6 +113,7 @@ public class AppSettings
     public bool ImageViewerTranslationReasoningEnabled { get; set; } = true;
     public string ImageViewerTargetLanguage { get; set; } = "English";
     public string ImageViewerSourceLanguageHint { get; set; } = "";
+    public string ImageViewerOcrModelName { get; set; } = "";
     public string ImageViewerOcrHint { get; set; } = "";
     public string ImageViewerTranslationContextHint { get; set; } = "";
     public int? ImageViewerOverlayDefaultTextColorArgb { get; set; }

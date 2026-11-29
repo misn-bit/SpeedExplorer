@@ -229,7 +229,12 @@ public partial class ImageViewerForm
         }
     }
 
-    private static void SaveTranslationToCache(string imagePath, string? modelId, LlmImageTextResult ocr, LlmTextTranslationResult translation)
+    private static void SaveTranslationToCache(
+        string imagePath,
+        string? ocrModelId,
+        string? translationModelId,
+        LlmImageTextResult ocr,
+        LlmTextTranslationResult translation)
     {
         if (ocr == null || translation == null)
             return;
@@ -247,11 +252,10 @@ public partial class ImageViewerForm
             envelope.SourceLength = srcLength;
             envelope.SourceLastWriteUtcTicks = srcTicks;
             envelope.SavedUtcTicks = DateTime.UtcNow.Ticks;
-            if (!string.IsNullOrWhiteSpace(modelId))
-            {
-                envelope.ModelId = modelId!;
-                envelope.TranslationModelId = modelId!;
-            }
+            if (!string.IsNullOrWhiteSpace(ocrModelId))
+                envelope.ModelId = ocrModelId!;
+            if (!string.IsNullOrWhiteSpace(translationModelId))
+                envelope.TranslationModelId = translationModelId!;
             envelope.Result = ocr;
             envelope.TranslationTargetLanguage = translation.TargetLanguage ?? "";
             envelope.TranslationSourceLanguage = ocr.DetectedLanguage ?? "";

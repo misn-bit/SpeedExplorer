@@ -131,6 +131,23 @@ public class LlmModelManager
         }
     }
 
+    /// <summary>
+    /// Returns the persisted catalog for the given endpoint/provider without touching the network.
+    /// Returns an empty catalog when nothing has been fetched yet (or the cache file is missing).
+    /// </summary>
+    public static LlmModelCatalog GetCachedCatalog(string apiUrl, string? provider = null)
+    {
+        string baseUrl = GetServerBaseUrl(apiUrl).TrimEnd('/');
+        bool isLlamaCpp = LlmProviders.IsLlamaCpp(provider ?? AppSettings.Current.LlmProvider);
+        string providerName = isLlamaCpp ? LlmProviders.LlamaCpp : LlmProviders.LmStudio;
+        string cacheKey = BuildCatalogCacheKey(providerName, baseUrl);
+
+        if (TryGetCachedCatalog(cacheKey, out var cached))
+            return cached;
+
+        return new LlmModelCatalog();
+    }
+
     private async Task<LlmModelCatalog> FetchModelCatalogAsync(string baseUrl, bool isLlamaCpp, CancellationToken cancellationToken)
     {
         var merged = new Dictionary<string, LlmModelInfo>(StringComparer.OrdinalIgnoreCase);

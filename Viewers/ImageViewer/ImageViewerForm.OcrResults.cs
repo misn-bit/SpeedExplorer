@@ -58,16 +58,19 @@ public partial class ImageViewerForm
         return new LlmImageTextResult();
     }
 
-    private LlmTextTranslationResult? GetBestSavedTranslationForImage(string imagePath)
+    private LlmTextTranslationResult? GetBestSavedTranslationForImage(string imagePath, string? expectedModelId = null)
     {
         if (TryLoadSavedOcrEnvelope(imagePath, out var savedEnvelope) &&
             savedEnvelope != null &&
+            (string.IsNullOrWhiteSpace(expectedModelId) ||
+             string.Equals(savedEnvelope.TranslationModelId, expectedModelId, StringComparison.OrdinalIgnoreCase)) &&
             TryBuildSavedTranslation(savedEnvelope, out var savedTranslation))
         {
             return CloneTranslationResult(savedTranslation);
         }
 
-        if (string.Equals(_ocrImagePath, imagePath, StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(expectedModelId) &&
+            string.Equals(_ocrImagePath, imagePath, StringComparison.OrdinalIgnoreCase))
             return CloneTranslationResult(_savedTranslationForCurrentImage);
 
         return null;

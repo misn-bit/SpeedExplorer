@@ -95,7 +95,6 @@ public partial class MainForm
         {
             private readonly Dictionary<int, SolidBrush> _brushes = new();
             private readonly Dictionary<int, Pen> _pens = new();
-            private readonly Dictionary<(string Emoji, float FontSize, GraphicsUnit Unit, float DpiX), float> _emojiWidths = new();
             private Font? _tagFont;
             private string? _tagFontKey;
             private Font? _italicFont;
@@ -161,24 +160,12 @@ public partial class MainForm
                 return _emojiFont;
             }
 
-            public float EmojiWidth(Graphics g, string emoji, Font font)
-            {
-                var key = (emoji, font.Size, font.Unit, g.DpiX);
-                if (!_emojiWidths.TryGetValue(key, out float width))
-                {
-                    width = g.MeasureString(emoji, font, PointF.Empty, SfNear).Width;
-                    _emojiWidths[key] = width;
-                }
-                return width;
-            }
-
             public void Reset()
             {
                 foreach (var b in _brushes.Values) b.Dispose();
                 _brushes.Clear();
                 foreach (var p in _pens.Values) p.Dispose();
                 _pens.Clear();
-                _emojiWidths.Clear();
                 _tagFont?.Dispose(); _tagFont = null; _tagFontKey = null;
                 _italicFont?.Dispose(); _italicFont = null; _italicFontKey = null;
                 _emojiFont?.Dispose(); _emojiFont = null; _emojiFontKey = null;
@@ -416,30 +403,44 @@ public partial class MainForm
             var textX = x + iconWidth;
             var textRect = new Rectangle(textX, bounds.Y, bounds.Width - (textX - bounds.X), bounds.Height);
             if (s.ShowIcons && s.UseEmojiIcons && drawItem.ImageKey == "_emoji_" &&
-                TryGetEmojiPrefix(displayText, out var emoji, out int prefixLength))
+                TryGetEmojiPrefix(displayText, out var emoji, out _))
             {
                 var emojiFont = _gdi.EmojiFont(_owner._listView.Font);
-                g.DrawString(emoji, emojiFont, textBrush, textRect, SfNear);
-
-                float emojiWidth = _gdi.EmojiWidth(g, emoji, emojiFont);
-                int nameOffset = (int)Math.Ceiling(emojiWidth) + _owner.Scale(3);
-                var nameRect = new Rectangle(
-                    textRect.X + nameOffset,
-                    textRect.Y,
-                    Math.Max(0, textRect.Width - nameOffset),
-                    textRect.Height);
                 var nameFont = isProgressRow ? _gdi.ItalicFont(_owner._listView.Font) : _owner._listView.Font;
                 string name = drawItem.Tag is FileItem fileItem
-                    ? fileItem.Name
-                    : displayText.Substring(prefixLength);
-                g.DrawString(name, nameFont, textBrush, nameRect, SfNear);
+                    ? emoji + " " + fileItem.Name
+                    : displayText;
+                EmojiTextRenderer.Draw(
+                    g,
+                    name,
+                    nameFont,
+                    emojiFont,
+                    textBrush.Color,
+                    textRect,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
             else
             {
                 var drawFont = isProgressRow
                     ? _gdi.ItalicFont(_owner._listView.Font)
                     : _owner._listView.Font;
-                g.DrawString(displayText, drawFont, textBrush, textRect, SfNear);
+                if (EmojiTextRenderer.ContainsEmoji(displayText))
+                {
+                    EmojiTextRenderer.Draw(
+                        g,
+                        displayText,
+                        drawFont,
+                        _gdi.EmojiFont(_owner._listView.Font),
+                        textBrush.Color,
+                        textRect,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                        TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                }
+                else
+                {
+                    g.DrawString(displayText, drawFont, textBrush, textRect, SfNear);
+                }
             }
         }
 

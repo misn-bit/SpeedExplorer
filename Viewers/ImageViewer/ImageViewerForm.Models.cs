@@ -62,7 +62,9 @@ public partial class ImageViewerForm
         public string SourceLanguageHint { get; set; } = "";
         public string OcrHint { get; set; } = "";
         public string TranslationContextHint { get; set; } = "";
-        public string? ModelId { get; set; }
+        public string? OcrModelId { get; set; }
+        public string? TranslationModelId { get; set; }
+        public bool HasDedicatedOcrModel { get; set; }
         public List<ManualOcrSnippet> ManualSnippets { get; set; } = new();
     }
 

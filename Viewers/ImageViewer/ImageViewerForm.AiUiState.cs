@@ -327,10 +327,23 @@ public partial class ImageViewerForm
         _aiStatusLabel.Text = "AI ready";
     }
 
-    private async Task<string?> EnsureVisionModelAsync()
+    private async Task<string?> EnsureVisionModelAsync(string? preferredModelOverride = null)
     {
         _llmService.ApiUrl = LlmService.GetCompletionsApiUrl(_settings.LlmApiUrl, null);
-        return await _llmService.ResolveModelForTaskAsync(LlmUsageKind.Assistant, LlmTaskKind.Vision, this);
+        return await _llmService.ResolveModelForTaskAsync(
+            LlmUsageKind.Assistant,
+            LlmTaskKind.Vision,
+            this,
+            preferredModelOverride: preferredModelOverride);
+    }
+
+    private async Task<string?> EnsureTextModelAsync()
+    {
+        _llmService.ApiUrl = LlmService.GetCompletionsApiUrl(_settings.LlmApiUrl, null);
+        return await _llmService.ResolveModelForTaskAsync(
+            LlmUsageKind.Assistant,
+            LlmTaskKind.Text,
+            this);
     }
 
 }

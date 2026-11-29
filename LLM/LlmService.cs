@@ -112,15 +112,20 @@ public class LlmService
     /// Resolves model for a task by checking loaded models first, then prompting user when needed.
     /// For image/vision tasks it only offers vision-capable models.
     /// </summary>
-    public async Task<string?> ResolveModelForTaskAsync(LlmUsageKind usage, LlmTaskKind taskKind, IWin32Window? owner = null)
+    public async Task<string?> ResolveModelForTaskAsync(
+        LlmUsageKind usage,
+        LlmTaskKind taskKind,
+        IWin32Window? owner = null,
+        string? preferredModelOverride = null)
     {
         var settings = AppSettings.Current;
         string serverApiUrl = string.IsNullOrWhiteSpace(ApiUrl) ? settings.LlmApiUrl : ApiUrl;
-        string preferredModel = usage switch
+        string preferredModel = preferredModelOverride ?? (usage switch
         {
             LlmUsageKind.Batch when taskKind == LlmTaskKind.Vision => settings.LlmBatchVisionModelName?.Trim() ?? "",
             _ => settings.LlmModelName?.Trim() ?? ""
-        };
+        });
+        bool useSessionCache = preferredModelOverride == null;
 
         var catalog = await GetModelCatalogAsync(serverApiUrl);
         var candidates = FilterCandidates(catalog.AvailableModels, taskKind);
@@ -140,13 +145,14 @@ public class LlmService
 
         if (preferredLoaded != null)
         {
-            CacheSessionModel(cacheKey, preferredLoaded.Id);
+            if (useSessionCache)
+                CacheSessionModel(cacheKey, preferredLoaded.Id);
             return preferredLoaded.Id;
         }
 
         // Reuse previous session choice only when no preferred mismatch exists.
         bool hasMismatchWithPreferred = hasPreferred && preferredLoaded == null && loaded.Count > 0;
-        if (!hasMismatchWithPreferred)
+        if (useSessionCache && !hasMismatchWithPreferred)
         {
             string? cached = GetCachedSessionModel(cacheKey);
             if (!string.IsNullOrWhiteSpace(cached))
@@ -158,7 +164,7 @@ public class LlmService
         }
 
         // Smart auto-choice only when there is no preferred model conflict.
-        if (!hasPreferred && loaded.Count == 1)
+        if (useSessionCache && !hasPreferred && loaded.Count == 1)
         {
             CacheSessionModel(cacheKey, loaded[0].Id);
             return loaded[0].Id;
@@ -191,7 +197,8 @@ public class LlmService
         if (result != DialogResult.OK || string.IsNullOrWhiteSpace(selector.SelectedModelId))
             return null;
 
-        CacheSessionModel(cacheKey, selector.SelectedModelId);
+        if (useSessionCache)
+            CacheSessionModel(cacheKey, selector.SelectedModelId);
         return selector.SelectedModelId;
     }
 
