@@ -128,24 +128,54 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         settings.DebugLlmLogging = _llmDebugLogChk.Checked;
     }
 
+    private static string? OcrDropdownValueToSetting(string? value)
+    {
+        string? trimmed = value?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return string.Empty;
+        return string.Equals(trimmed, UseGeneralModelChoice, StringComparison.Ordinal) ? string.Empty : trimmed;
+    }
+
     private void ProviderChanged(string? provider)
     {
         if (_loadingSettings)
             return;
 
+        var settings = AppSettings.Current;
+        string newProvider = LlmProviders.IsLlamaCpp(provider) ? LlmProviders.LlamaCpp : LlmProviders.LmStudio;
+        string oldProvider = settings.LlmProvider;
+
+        // Remember the old provider's current (possibly uncommitted) selection before switching.
+        if (!string.Equals(oldProvider?.Trim(), newProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.SetLlmDefaultsForProvider(oldProvider,
+                _llmModelComboBox.Value?.Trim() ?? string.Empty,
+                _llmBatchVisionModelComboBox.Value?.Trim() ?? string.Empty,
+                OcrDropdownValueToSetting(_llmImageViewerOcrModelComboBox.Value));
+        }
+
         string currentUrl = _llmApiUrlBox.Value.Trim();
-        if (LlmProviders.IsLlamaCpp(provider) &&
+        if (LlmProviders.IsLlamaCpp(newProvider) &&
             string.Equals(currentUrl, "http://localhost:1234/v1/chat/completions", StringComparison.OrdinalIgnoreCase))
         {
             _llmApiUrlBox.Value = "http://localhost:8080/v1/chat/completions";
         }
-        else if (!LlmProviders.IsLlamaCpp(provider) &&
+        else if (!LlmProviders.IsLlamaCpp(newProvider) &&
                  string.Equals(currentUrl, "http://localhost:8080/v1/chat/completions", StringComparison.OrdinalIgnoreCase))
         {
             _llmApiUrlBox.Value = "http://localhost:1234/v1/chat/completions";
         }
 
-        PopulateModelDropdowns(LlmModelManager.GetCachedCatalog(_llmApiUrlBox.Value.Trim(), provider));
+        // Load the new provider's remembered defaults (or defaults for a fresh provider).
+        settings.LlmProvider = newProvider;
+        var defaults = settings.GetLlmDefaultsForProvider(newProvider);
+        _llmModelComboBox.Value = defaults.ModelName;
+        _llmBatchVisionModelComboBox.Value = defaults.BatchVisionModelName;
+        _llmImageViewerOcrModelComboBox.Value = string.IsNullOrWhiteSpace(defaults.ImageViewerOcrModelName)
+            ? UseGeneralModelChoice
+            : defaults.ImageViewerOcrModelName;
+
+        PopulateModelDropdowns(LlmModelManager.GetCachedCatalog(_llmApiUrlBox.Value.Trim(), newProvider));
     }
 
     private async void FetchModels_Click()
@@ -172,12 +202,13 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
     }
 
     /// <summary>
-    /// Fills the three model dropdowns from a catalog (fetched or persisted), preserving the
-    /// currently selected values whenever possible.
+    /// Fills the three model dropdowns from a catalog (fetched or persisted). Currently
+    /// selected values are always preserved — even if the catalog no longer contains them,
+    /// or if the catalog is empty — so a saved default never snaps to another model just
+    /// because the list changed or the server is offline.
     /// </summary>
     private void PopulateModelDropdowns(LlmModelCatalog catalog)
     {
-        bool isLlamaCpp = LlmProviders.IsLlamaCpp(_llmProviderDropdown.Value);
         var models = catalog.AvailableModels.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var visionModels = catalog.AvailableModels
             .Where(m => m.IsVision)
@@ -194,57 +225,45 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         if (models.Count == 0)
             return;
 
-        var items = new System.Collections.Generic.List<string>(models);
-        if (!isLlamaCpp && !string.IsNullOrWhiteSpace(currentAssistant) &&
+        // ── Assistant model
+        // Always keep any saved value visible in the list, even if it is not (or no
+        // longer is) part of the fetched catalog.
+        var assistantItems = new System.Collections.Generic.List<string>(models);
+        if (!string.IsNullOrWhiteSpace(currentAssistant) &&
             !models.Contains(currentAssistant, StringComparer.OrdinalIgnoreCase))
-            items.Add(currentAssistant);
-        _llmModelComboBox.SetItems(items);
-        _llmModelComboBox.Value = string.IsNullOrWhiteSpace(currentAssistant) ||
-            (isLlamaCpp && !models.Contains(currentAssistant, StringComparer.OrdinalIgnoreCase))
-            ? models[0]
-            : currentAssistant;
+            assistantItems.Add(currentAssistant);
+        _llmModelComboBox.SetItems(assistantItems);
+        _llmModelComboBox.Value = currentAssistant;
 
+        // ── Batch vision model
         if (visionModels.Count > 0)
         {
             var visionItems = new System.Collections.Generic.List<string>(visionModels);
-            if (!isLlamaCpp && !string.IsNullOrWhiteSpace(currentBatchVision) &&
+            if (!string.IsNullOrWhiteSpace(currentBatchVision) &&
                 !visionModels.Contains(currentBatchVision, StringComparer.OrdinalIgnoreCase))
                 visionItems.Add(currentBatchVision);
             _llmBatchVisionModelComboBox.SetItems(visionItems);
-            _llmBatchVisionModelComboBox.Value = string.IsNullOrWhiteSpace(currentBatchVision) ||
-                (isLlamaCpp && !visionModels.Contains(currentBatchVision, StringComparer.OrdinalIgnoreCase))
-                ? visionModels[0]
-                : currentBatchVision;
-
-            var imageViewerOcrItems = new System.Collections.Generic.List<string> { UseGeneralModelChoice };
-            imageViewerOcrItems.AddRange(visionModels);
-            if (!isLlamaCpp && !string.IsNullOrWhiteSpace(currentImageViewerOcr) &&
-                !visionModels.Contains(currentImageViewerOcr, StringComparer.OrdinalIgnoreCase))
-                imageViewerOcrItems.Add(currentImageViewerOcr);
-            _llmImageViewerOcrModelComboBox.SetItems(imageViewerOcrItems);
-            bool selectedOcrModelIsMissingFromVisionModels =
-                isLlamaCpp &&
-                !string.IsNullOrWhiteSpace(currentImageViewerOcr) &&
-                !visionModels.Contains(currentImageViewerOcr, StringComparer.OrdinalIgnoreCase);
-            _llmImageViewerOcrModelComboBox.Value =
-                string.IsNullOrWhiteSpace(currentImageViewerOcr) || selectedOcrModelIsMissingFromVisionModels
-                    ? UseGeneralModelChoice
-                    : currentImageViewerOcr;
+            _llmBatchVisionModelComboBox.Value = currentBatchVision;
+        }
+        else if (!string.IsNullOrWhiteSpace(currentBatchVision))
+        {
+            _llmBatchVisionModelComboBox.SetItems(new[] { currentBatchVision });
+            _llmBatchVisionModelComboBox.Value = currentBatchVision;
         }
         else
         {
-            if (isLlamaCpp)
-                _llmBatchVisionModelComboBox.Value = null;
-            else
-                _llmBatchVisionModelComboBox.Value =
-                    string.IsNullOrWhiteSpace(currentBatchVision) ? null : currentBatchVision;
-
-            var imageViewerOcrItems = new System.Collections.Generic.List<string> { UseGeneralModelChoice };
-            if (!string.IsNullOrWhiteSpace(currentImageViewerOcr))
-                imageViewerOcrItems.Add(currentImageViewerOcr);
-            _llmImageViewerOcrModelComboBox.SetItems(imageViewerOcrItems);
-            _llmImageViewerOcrModelComboBox.Value =
-                string.IsNullOrWhiteSpace(currentImageViewerOcr) ? UseGeneralModelChoice : currentImageViewerOcr;
+            _llmBatchVisionModelComboBox.Value = string.Empty;
         }
+
+        // ── Image viewer OCR model
+        var ocrItems = new System.Collections.Generic.List<string> { UseGeneralModelChoice };
+        ocrItems.AddRange(visionModels);
+        if (!string.IsNullOrWhiteSpace(currentImageViewerOcr) &&
+            !visionModels.Contains(currentImageViewerOcr, StringComparer.OrdinalIgnoreCase))
+            ocrItems.Add(currentImageViewerOcr);
+        _llmImageViewerOcrModelComboBox.SetItems(ocrItems);
+        _llmImageViewerOcrModelComboBox.Value = string.IsNullOrWhiteSpace(currentImageViewerOcr)
+            ? UseGeneralModelChoice
+            : currentImageViewerOcr;
     }
 }

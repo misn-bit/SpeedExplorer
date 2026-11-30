@@ -6,6 +6,14 @@ using System.Text.Json.Serialization;
 
 namespace SpeedExplorer;
 
+/// <summary>Model name defaults remembered for a single LLM provider (LM Studio / llama.cpp).</summary>
+public sealed class LlmProviderModelDefaults
+{
+    public string ModelName { get; set; } = "";
+    public string BatchVisionModelName { get; set; } = "";
+    public string ImageViewerOcrModelName { get; set; } = "";
+}
+
 public class AppSettings
 {
     private static string SettingsPath = AppStorage.GetPath("settings.json");
@@ -113,7 +121,6 @@ public class AppSettings
     public bool ImageViewerTranslationReasoningEnabled { get; set; } = true;
     public string ImageViewerTargetLanguage { get; set; } = "English";
     public string ImageViewerSourceLanguageHint { get; set; } = "";
-    public string ImageViewerOcrModelName { get; set; } = "";
     public string ImageViewerOcrHint { get; set; } = "";
     public string ImageViewerTranslationContextHint { get; set; } = "";
     public int? ImageViewerOverlayDefaultTextColorArgb { get; set; }
@@ -141,8 +148,50 @@ public class AppSettings
     public bool LlmBatchProcessingEnabled { get; set; } = false;
     public string LlmApiUrl { get; set; } = "http://localhost:1234/v1/chat/completions";
     public string LlmApiBaseUrl { get; set; } = "http://localhost:1234/api/v1/models"; // For /models
-    public string LlmModelName { get; set; } = "qwen/qwen3-4b-thinking-2507";
-    public string LlmBatchVisionModelName { get; set; } = "";
+
+    // Per-provider remembered model defaults, keyed by provider name (e.g. "LM Studio", "llama.cpp").
+    // The flat LlmModelName / LlmBatchVisionModelName / ImageViewerOcrModelName properties are the
+    // current provider's values; they read and write this map.
+    public System.Collections.Generic.Dictionary<string, LlmProviderModelDefaults> LlmProviderModelDefaults { get; set; } = new(System.StringComparer.OrdinalIgnoreCase);
+
+    public string LlmModelName
+    {
+        get => GetLlmDefaultsForProvider(LlmProvider).ModelName;
+        set => GetLlmDefaultsForProvider(LlmProvider).ModelName = value ?? "";
+    }
+    public string LlmBatchVisionModelName
+    {
+        get => GetLlmDefaultsForProvider(LlmProvider).BatchVisionModelName;
+        set => GetLlmDefaultsForProvider(LlmProvider).BatchVisionModelName = value ?? "";
+    }
+    public string ImageViewerOcrModelName
+    {
+        get => GetLlmDefaultsForProvider(LlmProvider).ImageViewerOcrModelName;
+        set => GetLlmDefaultsForProvider(LlmProvider).ImageViewerOcrModelName = value ?? "";
+    }
+
+    public LlmProviderModelDefaults GetLlmDefaultsForProvider(string? provider)
+    {
+        string key = string.IsNullOrWhiteSpace(provider) ? (LlmProvider ?? LlmProviders.LmStudio).Trim() : provider.Trim();
+        if (!LlmProviderModelDefaults.TryGetValue(key, out var d))
+        {
+            d = new LlmProviderModelDefaults
+            {
+                // Historical default for the assistant model when a provider has never been configured.
+                ModelName = "qwen/qwen3-4b-thinking-2507",
+            };
+            LlmProviderModelDefaults[key] = d;
+        }
+        return d;
+    }
+
+    public void SetLlmDefaultsForProvider(string? provider, string? modelName, string? batchVisionModelName, string? imageViewerOcrModelName)
+    {
+        var d = GetLlmDefaultsForProvider(provider);
+        d.ModelName = modelName ?? "";
+        d.BatchVisionModelName = batchVisionModelName ?? "";
+        d.ImageViewerOcrModelName = imageViewerOcrModelName ?? "";
+    }
     public int LlmMaxTokens { get; set; } = 4096;
     public double LlmTemperature { get; set; } = 0.3;
     public int LlmVisionMaxPixels { get; set; } = 1536 * 1536;
@@ -268,6 +317,18 @@ public class AppSettings
                 var json = File.ReadAllText(SettingsPath);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
                 
+                // Normalize per-provider model-defaults map keys (deserialization may yield
+                // differently-cased keys than the in-memory provider names).
+                var normalizedLlmDefaults = new System.Collections.Generic.Dictionary<string, LlmProviderModelDefaults>(System.StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in settings.LlmProviderModelDefaults)
+                {
+                    if (kvp.Value == null) continue;
+                    var key = kvp.Key?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(key)) continue;
+                    normalizedLlmDefaults[key] = kvp.Value;
+                }
+                settings.LlmProviderModelDefaults = normalizedLlmDefaults;
+
                 // Migrate: Ensure all default hotkeys exist
                 var defaults = new AppSettings().Hotkeys;
                 foreach (var kvp in defaults)

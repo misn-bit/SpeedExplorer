@@ -28,6 +28,7 @@ public sealed class LlmModelSelectorForm : Form
     private readonly Button _cancelButton;
     private readonly CheckBox _setDefaultCheckBox;
     private readonly bool _showLoadUnloadControls;
+    private readonly bool _ocrDefaultTarget;
 
     private List<LlmModelInfo> _models = new();
     private bool _busy;
@@ -50,7 +51,8 @@ public sealed class LlmModelSelectorForm : Form
         string? preferredModel,
         string title,
         string infoText,
-        bool showLoadUnloadControls = true)
+        bool showLoadUnloadControls = true,
+        bool ocrDefaultTarget = false)
     {
         _service = service;
         _apiUrl = apiUrl;
@@ -58,6 +60,7 @@ public sealed class LlmModelSelectorForm : Form
         _taskKind = taskKind;
         _preferredModel = preferredModel;
         _showLoadUnloadControls = showLoadUnloadControls;
+        _ocrDefaultTarget = ocrDefaultTarget;
 
         Text = title;
         StartPosition = FormStartPosition.CenterParent;
@@ -463,6 +466,9 @@ public sealed class LlmModelSelectorForm : Form
 
     private string BuildSetDefaultLabel()
     {
+        if (_ocrDefaultTarget)
+            return "Set as default (Image Viewer OCR)";
+
         if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Vision)
             return "Set as default (Batch Vision)";
 
@@ -479,7 +485,9 @@ public sealed class LlmModelSelectorForm : Form
     {
         var settings = AppSettings.Current;
 
-        if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Vision)
+        if (_ocrDefaultTarget)
+            settings.ImageViewerOcrModelName = modelId;
+        else if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Vision)
             settings.LlmBatchVisionModelName = modelId;
         else
             settings.LlmModelName = modelId;

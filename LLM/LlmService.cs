@@ -125,8 +125,6 @@ public class LlmService
             LlmUsageKind.Batch when taskKind == LlmTaskKind.Vision => settings.LlmBatchVisionModelName?.Trim() ?? "",
             _ => settings.LlmModelName?.Trim() ?? ""
         });
-        bool useSessionCache = preferredModelOverride == null;
-
         var catalog = await GetModelCatalogAsync(serverApiUrl);
         var candidates = FilterCandidates(catalog.AvailableModels, taskKind);
         var loaded = candidates.Where(m => m.IsLoaded).ToList();
@@ -137,7 +135,11 @@ public class LlmService
             return null;
         }
 
-        string cacheKey = BuildSessionKey(usage, taskKind);
+        string cacheKey = BuildSessionKey(usage, taskKind, serverApiUrl);
+        // A dedicated preferred model (e.g. the Image Viewer OCR model) gets its own
+        // session slot, so choosing it in the picker never leaks into the general assistant choice.
+        if (!string.IsNullOrWhiteSpace(preferredModelOverride))
+            cacheKey += $"|override:{preferredModelOverride.Trim()}";
         bool hasPreferred = !string.IsNullOrWhiteSpace(preferredModel);
         var preferredLoaded = hasPreferred
             ? loaded.FirstOrDefault(m => string.Equals(m.Id, preferredModel, StringComparison.OrdinalIgnoreCase))
@@ -145,14 +147,16 @@ public class LlmService
 
         if (preferredLoaded != null)
         {
-            if (useSessionCache)
-                CacheSessionModel(cacheKey, preferredLoaded.Id);
+            CacheSessionModel(cacheKey, preferredLoaded.Id);
             return preferredLoaded.Id;
         }
 
-        // Reuse previous session choice only when no preferred mismatch exists.
-        bool hasMismatchWithPreferred = hasPreferred && preferredLoaded == null && loaded.Count > 0;
-        if (useSessionCache && !hasMismatchWithPreferred)
+        // Reuse previous session choice only when no preferred mismatch exists. A dedicated
+        // override (e.g. Image Viewer OCR) gets its own session slot, so the mismatch gate is
+        // skipped for it: the cached dedicated-OCR choice should still be reused.
+        bool isDedicatedOverride = !string.IsNullOrWhiteSpace(preferredModelOverride);
+        bool hasMismatchWithPreferred = !isDedicatedOverride && hasPreferred && preferredLoaded == null && loaded.Count > 0;
+        if (!hasMismatchWithPreferred)
         {
             string? cached = GetCachedSessionModel(cacheKey);
             if (!string.IsNullOrWhiteSpace(cached))
@@ -164,7 +168,7 @@ public class LlmService
         }
 
         // Smart auto-choice only when there is no preferred model conflict.
-        if (useSessionCache && !hasPreferred && loaded.Count == 1)
+        if (!hasPreferred && loaded.Count == 1)
         {
             CacheSessionModel(cacheKey, loaded[0].Id);
             return loaded[0].Id;
@@ -190,15 +194,19 @@ public class LlmService
                 : "Select a model to use for this task.";
         }
 
+        // Dedicated-override tasks (e.g. Image Viewer OCR) write the model back to the
+        // OCR default slot instead of the assistant default.
+        bool ocrDefaultTarget = preferredModelOverride != null && taskKind == LlmTaskKind.Vision;
+
         using var selector = new LlmModelSelectorForm(
             _modelManager, serverApiUrl, usage, taskKind, preferredModel, title, infoText,
-            showLoadUnloadControls: !LlmModelManager.IsLlamaCppProvider);
+            showLoadUnloadControls: !LlmModelManager.IsLlamaCppProvider,
+            ocrDefaultTarget: ocrDefaultTarget);
         var result = owner != null ? selector.ShowDialog(owner) : selector.ShowDialog();
         if (result != DialogResult.OK || string.IsNullOrWhiteSpace(selector.SelectedModelId))
             return null;
 
-        if (useSessionCache)
-            CacheSessionModel(cacheKey, selector.SelectedModelId);
+        CacheSessionModel(cacheKey, selector.SelectedModelId);
         return selector.SelectedModelId;
     }
 
@@ -280,8 +288,8 @@ public class LlmService
         throw new InvalidOperationException(lastError);
     }
 
-    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind)
-        => $"{usage}:{taskKind}";
+    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind, string serverApiUrl)
+        => $"{usage}:{taskKind}|{AppSettings.Current?.LlmProvider?.Trim()}|{GetServerBaseUrl(serverApiUrl).TrimEnd('/')}";
 
     private static string? GetCachedSessionModel(string key)
     {

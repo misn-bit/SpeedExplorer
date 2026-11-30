@@ -312,7 +312,7 @@ public class LlmModelManager
             return null;
         }
 
-        string cacheKey = BuildSessionKey(usage, taskKind);
+        string cacheKey = BuildSessionKey(usage, taskKind, serverApiUrl);
         bool hasPreferred = !string.IsNullOrWhiteSpace(preferredModel);
         var preferredLoaded = hasPreferred
             ? loaded.FirstOrDefault(m => string.Equals(m.Id, preferredModel, StringComparison.OrdinalIgnoreCase))
@@ -948,8 +948,8 @@ public class LlmModelManager
 
     // ─── Session Cache ───────────────────────────────────────────────
 
-    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind)
-        => $"{usage}:{taskKind}";
+    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind, string serverApiUrl)
+        => $"{usage}:{taskKind}|{AppSettings.Current?.LlmProvider?.Trim()}|{GetServerBaseUrl(serverApiUrl).TrimEnd('/')}";
 
     private static string? GetCachedSessionModel(string key)
     {
