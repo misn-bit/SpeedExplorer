@@ -196,17 +196,14 @@ public class AppSettings
     public double LlmTemperature { get; set; } = 0.3;
     public int LlmVisionMaxPixels { get; set; } = 1536 * 1536;
     
-    // Chat & Agent Mode Settings
+    // Agent Settings
     public string LlmChatApiUrl { get; set; } = "http://localhost:1234/api/v1/chat";
-    public bool ChatModeEnabled { get; set; } = false;
     public double LlmChatPanelHeightRatio { get; set; } = 0.5; // Stored ratio for history panel height
-    public int LlmAgentMaxLoops { get; set; } = 3; // Maximum loops in autonomous agent mode
-    public bool LlmAgentModeEnabled { get; set; } = false;
-    // LLM UI Toggles
+    public int LlmAgentMaxLoops { get; set; } = 30; // Safety cap on agent loop iterations (not a plan budget)
+    // LLM UI Toggles (agent command set)
     public bool LlmSearchEnabled { get; set; } = false;
     public bool LlmTaggingEnabled { get; set; } = false;
-    public bool LlmFullContextEnabled { get; set; } = false;
-    public bool LlmThinkingEnabled { get; set; } = false;
+    public bool LlmThinkingEnabled { get; set; } = false; // Batch processing schema hint
     public bool DebugLlmLogging { get; set; } = true;
     
     public System.Collections.Generic.Dictionary<string, string> Hotkeys { get; set; } = new()

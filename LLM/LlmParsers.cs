@@ -283,72 +283,6 @@ public static class LlmParsers
         return false;
     }
 
-    public static LlmAgentChatDecision ParseAgentChatDecision(string json)
-    {
-        var result = new LlmAgentChatDecision();
-        if (string.IsNullOrWhiteSpace(json))
-            return result;
-
-        string cleanJson = ExtractJsonObject(json);
-
-        try
-        {
-            using var doc = JsonDocument.Parse(cleanJson);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.String)
-                result.Thought = thought.GetString() ?? "";
-            if (root.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String)
-                result.Action = action.GetString() ?? "reply";
-            if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
-                result.Message = message.GetString() ?? "";
-            if (root.TryGetProperty("run_task", out var runTask) && runTask.ValueKind == JsonValueKind.String)
-                result.RunTask = runTask.GetString() ?? "";
-
-            if (root.TryGetProperty("commands", out var commands) && commands.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var cmd in commands.EnumerateArray())
-                {
-                    if (cmd.ValueKind != JsonValueKind.Object)
-                        continue;
-
-                    string cmdName = cmd.TryGetProperty("cmd", out var cmdEl) ? (cmdEl.GetString() ?? "") : "";
-                    if (string.IsNullOrWhiteSpace(cmdName))
-                        continue;
-
-                    var parsed = new LlmCommand
-                    {
-                        Cmd = cmdName,
-                        Path = cmd.TryGetProperty("path", out var path) ? path.GetString() : null,
-                        Root = cmd.TryGetProperty("root", out var rootPath) ? rootPath.GetString() : null,
-                        Pattern = cmd.TryGetProperty("pattern", out var pattern) ? pattern.GetString() : null,
-                        IncludeMetadata = cmd.TryGetProperty("include_metadata", out var includeMetadata) &&
-                                          (includeMetadata.ValueKind == JsonValueKind.True || includeMetadata.ValueKind == JsonValueKind.False) &&
-                                          includeMetadata.GetBoolean(),
-                        Tags = cmd.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
-                            ? tags.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
-                            : null
-                    };
-                    result.Commands.Add(parsed);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            LlmDebugLogger.LogError($"Failed to parse agent chat decision: {ex.Message}\nCleaned JSON: {cleanJson}");
-            result.Action = "reply";
-            result.Message = json.Trim();
-            result.Commands.Clear();
-        }
-
-        if (string.IsNullOrWhiteSpace(result.Action))
-            result.Action = "reply";
-        if (string.IsNullOrWhiteSpace(result.Message))
-            result.Message = "I can help with that.";
-
-        return result;
-    }
-
     public static LlmAgentResponse ParseAgenticResponse(string json)
     {
         var result = new LlmAgentResponse();
@@ -359,59 +293,23 @@ public static class LlmParsers
         try
         {
             using var doc = JsonDocument.Parse(cleanJson);
-            
-            if (doc.RootElement.TryGetProperty("thought", out var thought))
-            {
+
+            if (doc.RootElement.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.String)
                 result.Thought = thought.GetString();
-                LlmDebugLogger.LogResponse($"[Thought Process]\n{result.Thought}\n");
-            }
-            if (doc.RootElement.TryGetProperty("plan", out var plan))
-                result.Plan = plan.GetString();
-            if (doc.RootElement.TryGetProperty("is_done", out var isDone))
-                result.IsDone = isDone.GetBoolean();
-            if (doc.RootElement.TryGetProperty("context_policy", out var contextPolicy) &&
-                contextPolicy.ValueKind == JsonValueKind.Object)
-            {
-                var parsedPolicy = new LlmAgentContextPolicy();
-                if (contextPolicy.TryGetProperty("use_file_context", out var useCtx) &&
-                    (useCtx.ValueKind == JsonValueKind.True || useCtx.ValueKind == JsonValueKind.False))
-                {
-                    parsedPolicy.UseFileContext = useCtx.GetBoolean();
-                }
-                if (contextPolicy.TryGetProperty("level", out var level) && level.ValueKind == JsonValueKind.String)
-                {
-                    parsedPolicy.Level = level.GetString() ?? "none";
-                }
-                if (contextPolicy.TryGetProperty("path", out var cpPath) && cpPath.ValueKind == JsonValueKind.String)
-                {
-                    parsedPolicy.Path = cpPath.GetString();
-                }
-                if (contextPolicy.TryGetProperty("refresh_each_loop", out var refresh) &&
-                    (refresh.ValueKind == JsonValueKind.True || refresh.ValueKind == JsonValueKind.False))
-                {
-                    parsedPolicy.RefreshEachLoop = refresh.GetBoolean();
-                }
-                result.ContextPolicy = parsedPolicy;
-            }
+            if (doc.RootElement.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+                result.Message = message.GetString();
 
             if (!doc.RootElement.TryGetProperty("commands", out var commands) || commands.ValueKind != JsonValueKind.Array)
                 return result;
-            
-            var sb = new StringBuilder();
-            int i = 1;
-            
+
             foreach (var cmd in commands.EnumerateArray())
             {
                 if (cmd.ValueKind != JsonValueKind.Object)
                     continue;
 
-                string cmdName = cmd.TryGetProperty("cmd", out var cmdNameEl) ? (cmdNameEl.GetString() ?? "") : "";
-                if (string.IsNullOrWhiteSpace(cmdName))
-                    continue;
-
                 var llmCmd = new LlmCommand
                 {
-                    Cmd = cmdName,
+                    Cmd = cmd.TryGetProperty("cmd", out var cmdEl) ? cmdEl.GetString() ?? "" : "",
                     Name = cmd.TryGetProperty("name", out var n) ? n.GetString() : null,
                     Path = cmd.TryGetProperty("path", out var path) ? path.GetString() : null,
                     Root = cmd.TryGetProperty("root", out var root) ? root.GetString() : null,
@@ -420,21 +318,17 @@ public static class LlmParsers
                     File = cmd.TryGetProperty("file", out var f) ? f.GetString() : null,
                     NewName = cmd.TryGetProperty("newName", out var nn) ? nn.GetString() : null,
                     Content = cmd.TryGetProperty("content", out var c) ? c.GetString() : null,
-                    IncludeMetadata = cmd.TryGetProperty("include_metadata", out var inc) &&
-                                      (inc.ValueKind == JsonValueKind.True || inc.ValueKind == JsonValueKind.False) &&
-                                      inc.GetBoolean(),
+                    IncludeMetadata = cmd.TryGetProperty("include_metadata", out var inc) && inc.ValueKind == JsonValueKind.True,
                     Tags = cmd.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
-                           ? tags.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
-                           : null,
+                        ? tags.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
+                        : null,
                     Files = cmd.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array
-                           ? files.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
-                           : null
+                        ? files.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
+                        : null
                 };
-                result.Commands.Add(llmCmd);
-                sb.AppendLine($"{i++}. {llmCmd.Cmd}: {llmCmd.Name ?? llmCmd.Pattern ?? llmCmd.To ?? (llmCmd.Tags != null ? string.Join(", ", llmCmd.Tags) : (llmCmd.Files != null ? $"{llmCmd.Files.Count} files" : ""))}");
+                if (!string.IsNullOrWhiteSpace(llmCmd.Cmd))
+                    result.Commands.Add(llmCmd);
             }
-
-            LlmDebugLogger.LogResponse("", sb.ToString());
         }
         catch (Exception ex)
         {
@@ -645,6 +539,7 @@ public static class LlmParsers
             return false;
 
         return cmd.Equals("list_dir", StringComparison.OrdinalIgnoreCase) ||
+               cmd.Equals("read", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("search", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("search_tags", StringComparison.OrdinalIgnoreCase);
     }

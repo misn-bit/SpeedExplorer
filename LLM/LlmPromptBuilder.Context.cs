@@ -90,4 +90,52 @@ public static partial class LlmPromptBuilder
             return $"(error reading directory: {ex.Message})";
         }
     }
+
+    /// <summary>
+    /// Builds a capped snapshot of the top-level directory contents for the AI agent.
+    /// Lists directories first, then files (both sorted case-insensitively), capped at <paramref name="maxItems"/>.
+    /// </summary>
+    public static string BuildAgentSnapshot(string directory, int maxItems = 100)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return "(no directory provided)";
+
+        try
+        {
+            if (!Directory.Exists(directory))
+                return $"(directory not found: {directory})";
+
+            var entries = new DirectoryInfo(directory)
+                .EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly)
+                .OrderByDescending(e => (e.Attributes & FileAttributes.Directory) == FileAttributes.Directory)
+                .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (entries.Count == 0)
+                return "(empty directory)";
+
+            var sb = new StringBuilder();
+            int shown = 0;
+            foreach (var entry in entries)
+            {
+                if (shown >= maxItems)
+                {
+                    sb.AppendLine($"...({entries.Count - shown} more items not shown)");
+                    break;
+                }
+                bool isDir = (entry.Attributes & FileAttributes.Directory) == FileAttributes.Directory;
+                sb.AppendLine($"{(isDir ? "[DIR]" : "[FILE]")} {entry.Name}");
+                shown++;
+            }
+
+            int dirCount = entries.Count(e => (e.Attributes & FileAttributes.Directory) == FileAttributes.Directory);
+            int fileCount = entries.Count - dirCount;
+            sb.AppendLine($"--- total: {dirCount} folder(s), {fileCount} file(s), showing {shown}");
+            return sb.ToString().TrimEnd();
+        }
+        catch (Exception ex)
+        {
+            return $"(error reading directory: {ex.Message})";
+        }
+    }
 }

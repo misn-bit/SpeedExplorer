@@ -15,7 +15,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
 {
     private static readonly string UseGeneralModelChoice = Localization.T("use_model_name");
 
-    private readonly ToggleSwitch _llmEnabledChk, _llmBatchProcessingChk, _llmChatEnabledChk, _llmDebugLogChk;
+    private readonly ToggleSwitch _llmEnabledChk, _llmBatchProcessingChk, _llmDebugLogChk;
     private readonly Dropdown _llmProviderDropdown;
     private readonly TextField _llmApiUrlBox, _llmChatApiUrlBox;
     private readonly Dropdown _llmModelComboBox, _llmBatchVisionModelComboBox, _llmImageViewerOcrModelComboBox;
@@ -36,7 +36,6 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         _llmProviderDropdown.SetItems(new[] { LlmProviders.LmStudio, LlmProviders.LlamaCpp });
         _llmEnabledChk = group.AddToggle(Localization.T("llm_enable"), string.Empty, false, _ => { });
         _llmBatchProcessingChk = group.AddToggle(Localization.T("llm_batch_enable"), string.Empty, false, _ => { });
-        _llmChatEnabledChk = group.AddToggle(Localization.T("chat_enable"), string.Empty, false, _ => { });
         _llmDebugLogChk = group.AddToggle(Localization.T("debug_llm_log"), string.Empty, false, _ => { });
 
         _llmApiUrlBox = group.AddText(Localization.T("api_url"), string.Empty, string.Empty, "http://localhost:8080/v1/chat/completions");
@@ -68,7 +67,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         };
 
         _llmAgentMaxLoopsSlider = group.AddSlider(
-            Localization.T("agent_max_loops"), string.Empty, 1, 100, 1, 10, " loops", _ => { });
+            Localization.T("agent_max_loops"), string.Empty, 1, 100, 1, 30, " steps", _ => { });
 
         Controls.Add(group);
     }
@@ -84,7 +83,6 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             _llmEnabledChk.Checked = settings.LlmEnabled;
             _llmBatchProcessingChk.Checked = settings.LlmBatchProcessingEnabled;
             _llmApiUrlBox.Value = settings.LlmApiUrl;
-            _llmChatEnabledChk.Checked = settings.ChatModeEnabled;
             _llmChatApiUrlBox.Value = settings.LlmChatApiUrl;
             _llmModelComboBox.Value = settings.LlmModelName;
             _llmBatchVisionModelComboBox.Value = settings.LlmBatchVisionModelName;
@@ -114,7 +112,6 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         settings.LlmEnabled = _llmEnabledChk.Checked;
         settings.LlmBatchProcessingEnabled = _llmBatchProcessingChk.Checked;
         settings.LlmApiUrl = _llmApiUrlBox.Value.Trim();
-        settings.ChatModeEnabled = _llmChatEnabledChk.Checked;
         settings.LlmChatApiUrl = _llmChatApiUrlBox.Value.Trim();
         settings.LlmModelName = _llmModelComboBox.Value?.Trim() ?? string.Empty;
         settings.LlmBatchVisionModelName = _llmBatchVisionModelComboBox.Value?.Trim() ?? string.Empty;

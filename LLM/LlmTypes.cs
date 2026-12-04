@@ -72,15 +72,6 @@ public sealed class LlmTextTranslationResult
     public string TargetLanguage { get; set; } = "";
 }
 
-public sealed class LlmAgentChatDecision
-{
-    public string Thought { get; set; } = "";
-    public string Action { get; set; } = "reply";
-    public string Message { get; set; } = "";
-    public string RunTask { get; set; } = "";
-    public List<LlmCommand> Commands { get; set; } = new();
-}
-
 public sealed class LlmAgentRunReport
 {
     public string Request { get; set; } = "";
@@ -88,7 +79,6 @@ public sealed class LlmAgentRunReport
     public int LoopsUsed { get; set; }
     public int MaxLoops { get; set; }
     public bool Completed { get; set; }
-    public bool ClosureVerificationRan { get; set; }
     public int CommandsExecuted { get; set; }
     public int ReadOnlyCommandsExecuted { get; set; }
     public int WriteCommandsExecuted { get; set; }
@@ -102,18 +92,8 @@ public sealed class LlmAgentRunReport
 public class LlmAgentResponse
 {
     public string? Thought { get; set; }
-    public string? Plan { get; set; }
-    public bool IsDone { get; set; }
-    public LlmAgentContextPolicy? ContextPolicy { get; set; }
+    public string? Message { get; set; }
     public List<LlmCommand> Commands { get; set; } = new();
-}
-
-public class LlmAgentContextPolicy
-{
-    public bool UseFileContext { get; set; }
-    public string Level { get; set; } = "none";
-    public string? Path { get; set; } = "./";
-    public bool RefreshEachLoop { get; set; } = true;
 }
 
 public class LlmCommand

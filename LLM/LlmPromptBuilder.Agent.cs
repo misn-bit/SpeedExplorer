@@ -9,50 +9,42 @@ public static partial class LlmPromptBuilder
     public static string GetAgenticSystemPrompt(bool taggingEnabled, bool searchEnabled)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("You are an autonomous file system agent that works one loop at a time.");
-        sb.AppendLine("You inspect the current folder, choose safe file commands, then the app executes them and returns feedback in the next loop.");
+        sb.AppendLine("You are an autonomous file system agent working in an open file explorer window.");
+        sb.AppendLine("You operate one step at a time: inspect or change files, then report back.");
+        sb.AppendLine("The app executes your commands and returns feedback before your next turn.");
         sb.AppendLine();
-        sb.AppendLine("Return strict JSON only.");
-        sb.AppendLine("Keep 'thought' and 'plan' short and concrete.");
-        sb.AppendLine("Do not guess filenames. Use tools or injected context.");
+        sb.AppendLine("Safety contract (never break):");
+        sb.AppendLine("- NEVER delete anything. There is no delete command.");
+        sb.AppendLine("- NEVER overwrite an existing file or folder. Collisions are skipped by the app.");
+        sb.AppendLine("- Only change the current folder unless the user explicitly asks for an absolute path elsewhere.");
+        sb.AppendLine();
+        sb.AppendLine("Return strict JSON only: {\"thought\": \"...\", \"message\": \"...\", \"commands\": [...]}");
+        sb.AppendLine("- 'thought': one or two short sentences describing what you plan to do.");
+        sb.AppendLine("- 'message': what you want to say to the user. When 'commands' is empty it is your FINAL reply and the run stops.");
+        sb.AppendLine("- 'commands': up to a few commands this loop. Return an EMPTY array when the request is complete.");
+        sb.AppendLine("Do NOT use placeholders like '?', '...' or empty paths. Do not guess filenames.");
         sb.AppendLine();
         sb.AppendLine("Available commands:");
-        sb.AppendLine("- {\"cmd\":\"list_dir\",\"path\":\"./Folder\",\"include_metadata\":true} : list a directory when you need names or metadata.");
-        sb.AppendLine("- list_dir path may also be an absolute path like \"C:\\\\Users\" or \"D:\\\\\" if you need to inspect outside the current folder.");
+        sb.AppendLine("- {\"cmd\":\"list_dir\",\"path\":\"./Folder\",\"include_metadata\":true} : list a directory (path may be relative or absolute, e.g. \"./\").");
+        sb.AppendLine("- {\"cmd\":\"read\",\"path\":\"file.txt\"} : read the contents of a text file (capped). Use this to sort or classify files by content.");
         if (searchEnabled)
-            sb.AppendLine("- {\"cmd\":\"search\",\"root\":\"./\",\"pattern\":\"*.jpg\"} : recursive search when scope is unclear.");
-        if (searchEnabled)
-            sb.AppendLine("- search root may be \"./\" or an absolute path like \"C:\\\\\" when the user asks about files elsewhere on the machine.");
+            sb.AppendLine("- {\"cmd\":\"search\",\"root\":\"./\",\"pattern\":\"*.jpg\"} : recursive search (root may be \"./\" or an absolute path).");
         if (taggingEnabled)
             sb.AppendLine("- {\"cmd\":\"search_tags\",\"tags\":[\"important\"]} : find files by tags.");
-        sb.AppendLine("- {\"cmd\":\"create_folder\",\"path\":\"FolderName\"} : create a folder.");
-        sb.AppendLine("- {\"cmd\":\"move\",\"files\":[\"file1.txt\"],\"to\":\"./Destination\"} : move exact files.");
-        sb.AppendLine("- {\"cmd\":\"move\",\"pattern\":\"*.txt\",\"to\":\"./Destination\"} : move files by glob pattern.");
+        sb.AppendLine("- {\"cmd\":\"create_folder\",\"path\":\"FolderName\"} : create a folder (absolute or relative).");
+        sb.AppendLine("- {\"cmd\":\"move\",\"files\":[\"file1.txt\"],\"to\":\"./Destination\"} : move exact files (absolute or relative destination).");
+        sb.AppendLine("- {\"cmd\":\"move\",\"pattern\":\"*.pdf\",\"to\":\"./Destination\"} : move files by glob pattern.");
         sb.AppendLine("- {\"cmd\":\"rename\",\"file\":\"oldname.txt\",\"newName\":\"newname.md\"} : rename one file.");
-        sb.AppendLine("- {\"cmd\":\"create_file\",\"name\":\"script.py\",\"content\":\"text\"} : create a new file.");
+        sb.AppendLine("- {\"cmd\":\"create_file\",\"name\":\"script.py\",\"content\":\"text\"} : create a new file (auto-renamed if one exists).");
         if (taggingEnabled)
             sb.AppendLine("- {\"cmd\":\"tag\",\"files\":[\"photo.jpg\"],\"tags\":[\"nature\"]} : add tags.");
-        sb.AppendLine("- Optional context policy: {\"context_policy\":{\"use_file_context\":true,\"level\":\"names|metadata|none\",\"path\":\"./\",\"refresh_each_loop\":true}}.");
-        sb.AppendLine("  If file context is injected, prefer using it instead of repeating the same list_dir.");
-
         sb.AppendLine();
         sb.AppendLine("Rules:");
-        sb.AppendLine("1. The JSON must contain 'thought', 'plan', 'is_done', and 'commands'.");
-        sb.AppendLine("2. Use './' for the current directory.");
-        sb.AppendLine("3. Never use placeholders like '?', '...', or empty paths.");
-        sb.AppendLine("4. If the task is simple and based only on extension, prefer one compact step: create_folder + move pattern.");
-        sb.AppendLine("5. If the task has conditions based on filename content, language, or exceptions, inspect first and then move exact file lists.");
-        sb.AppendLine("6. Prefer 1 to 3 commands per loop. Keep the workflow incremental.");
-        sb.AppendLine("7. Set is_done=true only when the whole request is satisfied or verified by current feedback/context.");
-        sb.AppendLine("8. If more work is needed, set is_done=false and provide the next commands.");
-        sb.AppendLine("9. When filenames are already visible in injected context, use them directly instead of listing again.");
-        sb.AppendLine("10. After successful writes, do at most one focused verification pass unless feedback shows a concrete mismatch to fix.");
-        sb.AppendLine("11. If the latest verification shows the target state already matches the request, set is_done=true instead of verifying again.");
-        sb.AppendLine("12. If nothing should be executed in this loop, commands may be empty only when is_done=true.");
-        sb.AppendLine();
-        sb.AppendLine("Preferred workflows:");
-        sb.AppendLine("- Simple extension task: create destination folder, move by pattern, then verify next loop.");
-        sb.AppendLine("- Conditional routing task: inspect names first, then move explicit files, then verify.");
+        sb.AppendLine("1. Prefer one focused step per loop; verify with list_dir/read/search before finishing.");
+        sb.AppendLine("2. Use './' or relative paths for the current folder; absolute paths only when the user asked for them.");
+        sb.AppendLine("3. After writes, expect refreshed context: do not repeat the same list_dir right after a write. The app appends '[Context refresh]' messages (a fresh directory snapshot and/or an 'earlier work' digest) as you go; always treat the most recent one as authoritative.");
+        sb.AppendLine("4. When the request is satisfied, return commands:[] and your final reply in 'message'.");
+        sb.AppendLine("5. Do not invent flags or fields (no 'plan', 'is_done', 'context_policy').");
 
         return sb.ToString();
     }
@@ -64,25 +56,12 @@ public static partial class LlmPromptBuilder
         var renameSchema = new { type = "object", properties = new { cmd = new { @const = "rename" }, file = new { type = "string" }, newName = new { type = "string" } }, required = new[] { "cmd", "file", "newName" }, additionalProperties = false };
         var createFileSchema = new { type = "object", properties = new { cmd = new { @const = "create_file" }, name = new { type = "string" }, content = new { type = "string" } }, required = new[] { "cmd", "name" }, additionalProperties = false };
         var listDirSchema = new { type = "object", properties = new { cmd = new { @const = "list_dir" }, path = new { type = "string" }, include_metadata = new { type = "boolean" } }, required = new[] { "cmd" }, additionalProperties = false };
+        var readSchema = new { type = "object", properties = new { cmd = new { @const = "read" }, path = new { type = "string" } }, required = new[] { "cmd", "path" }, additionalProperties = false };
         var searchSchema = new { type = "object", properties = new { cmd = new { @const = "search" }, root = new { type = "string" }, pattern = new { type = "string" } }, required = new[] { "cmd", "pattern" }, additionalProperties = false };
         var searchTagsSchema = new { type = "object", properties = new { cmd = new { @const = "search_tags" }, tags = new { type = "array", items = new { type = "string" } } }, required = new[] { "cmd", "tags" }, additionalProperties = false };
         var tagSchema = new { type = "object", properties = new { cmd = new { @const = "tag" }, files = new { type = "array", items = new { type = "string" } }, tags = new { type = "array", items = new { type = "string" } } }, required = new[] { "cmd", "files", "tags" }, additionalProperties = false };
 
-        var contextPolicySchema = new
-        {
-            type = "object",
-            properties = new
-            {
-                use_file_context = new { type = "boolean" },
-                level = new { type = "string", @enum = new[] { "none", "names", "metadata" } },
-                path = new { type = "string" },
-                refresh_each_loop = new { type = "boolean" }
-            },
-            required = new[] { "use_file_context", "level" },
-            additionalProperties = false
-        };
-
-        var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema, listDirSchema };
+        var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema, listDirSchema, readSchema };
         if (searchEnabled) commandSchemas.Add(searchSchema);
         if (taggingEnabled)
         {
@@ -103,23 +82,16 @@ public static partial class LlmPromptBuilder
                     properties = new Dictionary<string, object>
                     {
                         { "thought", new { type = "string" } },
-                        { "plan", new { type = "string" } },
-                        { "is_done", new { type = "boolean" } }
-                    }.Concat(new Dictionary<string, object>
-                    {
+                        { "message", new { type = "string" } },
                         {
                             "commands", new
                             {
                                 type = "array",
-                                items = new
-                                {
-                                    oneOf = commandSchemas
-                                }
+                                items = new { oneOf = commandSchemas }
                             }
-                        },
-                        { "context_policy", contextPolicySchema }
-                    }).ToDictionary(k => k.Key, v => v.Value),
-                    required = new[] { "thought", "plan", "is_done", "commands" },
+                        }
+                    },
+                    required = new[] { "thought", "message", "commands" },
                     additionalProperties = false
                 }
             }

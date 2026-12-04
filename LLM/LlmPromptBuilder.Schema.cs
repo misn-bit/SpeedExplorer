@@ -40,39 +40,6 @@ public static partial class LlmPromptBuilder
         };
     }
 
-    public static object GetChatResponseJsonSchema(bool taggingEnabled)
-    {
-        var commandSchemas = BuildWriteCommandSchemas(taggingEnabled);
-        return new
-        {
-            type = "json_schema",
-            json_schema = new
-            {
-                name = "chat_message_with_commands",
-                strict = true,
-                schema = new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        thought = new { type = "string" },
-                        message = new { type = "string" },
-                        commands = new
-                        {
-                            type = "array",
-                            items = new
-                            {
-                                oneOf = commandSchemas
-                            }
-                        }
-                    },
-                    required = new[] { "message", "commands" },
-                    additionalProperties = false
-                }
-            }
-        };
-    }
-
     public static object GetTaggingJsonSchema()
     {
         return new

@@ -34,44 +34,5 @@ public static partial class LlmPromptBuilder
 
         return sb.ToString();
     }
-
-    public static string GetChatSystemPrompt(
-        bool taggingEnabled,
-        bool searchEnabled,
-        bool hasFullContext,
-        bool thinkingEnabled,
-        string? currentContext = null)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("You are a helpful conversational file assistant.");
-        sb.AppendLine("Return JSON with shape: {\"message\":\"...\",\"commands\":[...]}.");
-        sb.AppendLine("'commands' can be empty when no file actions are needed.");
-        if (thinkingEnabled)
-            sb.AppendLine("You may include an optional 'thought' field.");
-
-        if (!string.IsNullOrEmpty(currentContext))
-        {
-            sb.AppendLine();
-            sb.AppendLine("CURRENT DIRECTORY CONTEXT:");
-            sb.AppendLine(currentContext);
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("Command set:");
-        sb.AppendLine("- create_folder(path)");
-        sb.AppendLine("- move(files,to) and move(pattern,to)");
-        sb.AppendLine("- rename(file,newName)");
-        sb.AppendLine("- create_file(name,content)");
-        if (taggingEnabled)
-            sb.AppendLine("- tag(files,tags)");
-
-        sb.AppendLine();
-        sb.AppendLine("Guidance:");
-        sb.AppendLine("- For pure Q&A, keep commands empty and answer in message.");
-        sb.AppendLine("- For actions, include only valid commands and then explain briefly in message.");
-        sb.AppendLine("- Keep message concise and user-facing.");
-
-        return sb.ToString();
-    }
 }
 

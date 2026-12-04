@@ -149,6 +149,9 @@ public class LlmExecutor
                     case "search_tags":
                         feedback.Add(ExecuteSearchTags(cmd));
                         break;
+                    case "read":
+                        feedback.Add(ExecuteRead(cmd));
+                        break;
                     case "move":
                         if (string.IsNullOrWhiteSpace(cmd.To))
                         {
@@ -200,7 +203,7 @@ public class LlmExecutor
                 if (!string.IsNullOrWhiteSpace(commandSet))
                     feedback.Add($"Executed file operation command set: {commandSet}");
                 feedback.Add($"Processed {writeCommands.Count} file operation command(s) successfully; {ops.Count} undo operation record(s) created.");
-                feedback.Add("If this fulfills the user request, set is_done=true and return no further commands.");
+                feedback.Add("If this fulfills the user request, return an empty commands array and your final message.");
             }
             else
             {
@@ -210,14 +213,14 @@ public class LlmExecutor
                         feedback.Add($"Executed file operation command set: {commandSet}");
                     feedback.Add($"Processed {writeCommands.Count} file operation command(s); created {createdFolders} folder(s).");
                     feedback.Add("No undo operation records were created for folder creation.");
-                    feedback.Add("If this fulfills the user request, set is_done=true and return no further commands.");
+                    feedback.Add("If this fulfills the user request, return an empty commands array and your final message.");
                 }
                 else
                 {
                     if (!string.IsNullOrWhiteSpace(commandSet))
                         feedback.Add($"Executed file operation command set: {commandSet}");
                     feedback.Add($"Processed {writeCommands.Count} file operation command(s), but no new changes were applied.");
-                    feedback.Add("If files were already moved/renamed and request is satisfied, set is_done=true and return no further commands.");
+                    feedback.Add("If files were already moved/renamed and request is satisfied, return an empty commands array and your final message.");
                 }
             }
         }
@@ -378,6 +381,64 @@ public class LlmExecutor
         if (results.Count == 50) sb.AppendLine("...(truncated to 50 results)");
         string res = sb.ToString().TrimEnd();
         return res == $"[search_tags {searchStr}]:" ? $"[search_tags]: No matches found." : res;
+    }
+
+    /// <summary>
+    /// Reads a text file and returns a capped preview for the agent.
+    /// </summary>
+    private string ExecuteRead(LlmCommand cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd.Path)) return "[read] Missing file path ('path').";
+
+        string path;
+        try
+        {
+            path = ResolvePath(cmd.Path);
+        }
+        catch (Exception ex)
+        {
+            return $"[read] Invalid path '{cmd.Path}': {ex.Message}";
+        }
+
+        if (!File.Exists(path))
+        {
+            return $"[read] File not found: {path}";
+        }
+
+        try
+        {
+            var fi = new FileInfo(path);
+
+            // Heuristic binary detection: look at the first 512 bytes for null chars.
+            using var probe = File.OpenRead(path);
+            var buffer = new byte[Math.Min(512, fi.Length)];
+            int read = probe.Read(buffer, 0, buffer.Length);
+            bool looksBinary = false;
+            for (int i = 0; i < read; i++)
+            {
+                if (buffer[i] == 0) { looksBinary = true; break; }
+            }
+
+            if (looksBinary)
+            {
+                return $"[read {path}] Binary file, {fi.Length} bytes - contents not shown.";
+            }
+
+            const int maxChars = 6000;
+            string text = File.ReadAllText(path);
+            bool truncated = text.Length > maxChars;
+            if (truncated) text = text.Substring(0, maxChars);
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"[read {path}] ({fi.Length} bytes):");
+            sb.Append(text);
+            if (truncated) sb.AppendLine($"...(truncated, showing first {maxChars} of {fi.Length} bytes)");
+            return sb.ToString().TrimEnd();
+        }
+        catch (Exception ex)
+        {
+            return $"[read] Failed to read '{path}': {ex.Message}";
+        }
     }
 
     /// <summary>

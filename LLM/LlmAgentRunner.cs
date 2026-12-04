@@ -2,17 +2,37 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace SpeedExplorer;
 
 /// <summary>
-/// Manages the execution loop and state for autonomous autonomous operations.
+/// Manages the autonomous execution loop for file-related operations.
+///
+/// Design (pi-style):
+/// - The app builds the initial directory snapshot at run start (capped) and injects it into the
+///   system prompt. It is refreshed after any loop that executed a mutating command, never after
+///   read-only loops. The model still has list_dir/read/search to inspect state itself.
+/// - The model returns strict JSON {thought, message, commands[]}. There is no is_done flag:
+///   returning an empty commands array is the natural signal that the task is complete.
+/// - History is a real message-shaped conversation: system + user objective + per-loop
+///   (assistant turn -> user feedback) pairs, compacted to keep short local context windows small.
+/// - Max loops is a pure safety limiter, not a completion signal.
+///
+/// Prompt-cache friendliness:
+/// - The system message is byte-identical across loops (base prompt + directory only), and
+///   the conversation is strictly append-only. Backends like llama-server reuse the KV cache
+///   for the longest matching token prefix, so each loop only prefills the newly appended
+///   message instead of reprocessing the whole prompt.
+/// - Volatile context (fresh directory snapshot, older-loop digests) therefore rides along
+///   as trailing "[Context refresh]" user messages, appended only when it actually changes.
+/// - Trimming old verbatim turns is the one prefix-breaking operation, so it is rare
+///   (generous cap) and always mirrored into the digest that gets re-sent afterwards.
 /// </summary>
 public class LlmAgentRunner
 {
@@ -26,9 +46,6 @@ public class LlmAgentRunner
         _modelManager = modelManager;
     }
 
-    /// <summary>
-    /// Runs the LLM in an autonomous loop, reporting status updates and returning executed operations.
-    /// </summary>
     public async Task<List<FileOperation>> RunAgenticTaskAsync(
         List<ChatMessage> history,
         string currentDirectory,
@@ -44,149 +61,135 @@ public class LlmAgentRunner
         int maxLoops = Math.Clamp(settings.LlmAgentMaxLoops, 1, 100);
         string model = string.IsNullOrWhiteSpace(modelOverride) ? settings.LlmModelName : modelOverride;
         string requestUrl = LlmModelManager.GetCompletionsApiUrl(settings.LlmChatApiUrl, apiUrl);
-        int loopCount = 0;
-        LastAgentFinalResponse = "";
-        LastAgentRunReport = null;
 
-        // Build a fresh per-request working history so prior agent internal turns
-        // cannot pollute future runs.
-        string userObjective = history.LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase))?.Content?.Trim() ?? "";
+        string userObjective = history
+            .LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase))
+            ?.Content?.Trim() ?? "";
         if (string.IsNullOrWhiteSpace(userObjective))
             userObjective = "(no user request provided)";
 
-        string systemPrompt = LlmPromptBuilder.GetAgenticSystemPrompt(taggingEnabled, searchEnabled);
-        string accumulatedExecutionChain = "(none)";
-        LlmAgentContextPolicy? selectedContextPolicy = null;
-        bool contextPolicyLocked = false;
-        string cachedInjectedFileContext = "";
+        LastAgentFinalResponse = "";
+        LastAgentRunReport = null;
+
+        // App-built snapshot injected at run start; refreshed after any write loop.
+        string snapshot = LlmPromptBuilder.BuildAgentSnapshot(currentDirectory);
+        bool snapshotDirty = false;
+
+        // Bounded digest of older summaries dropped from the verbatim conversation.
+        // Re-sent inside [Context refresh] messages (never in the system prompt, so the
+        // system prefix stays cacheable).
+        const int maxVerbatimTurns = 16; // assistant + user feedback pairs kept verbatim
+
+        var conversation = new List<ConvEntry>(); // real message-shaped turns (bounded, append-only)
+        var turnSummaries = new List<string>(); // per-assistant-turn loop summary (bounded)
+        var digestHistory = new Queue<string>(); // older summaries (bounded)
+        bool contextSent = false; // has a [Context refresh] message been appended yet?
+        int lastDigestSent = 0; // digest queue length when it was last included in a refresh
 
         var allOps = new List<FileOperation>();
         var runNotes = new List<string>();
         bool completed = false;
         string stopReason = "";
-        int totalCommandsExecuted = 0;
-        int totalReadOnlyCommandsExecuted = 0;
-        int totalWriteCommandsExecuted = 0;
-        string? previousWriteCommandSignature = null;
-        int repeatedNoChangeWriteLoops = 0;
-        var seenNoChangeWriteSignatures = new HashSet<string>(StringComparer.Ordinal);
-        string? previousReadOnlyCommandSignature = null;
-        int repeatedReadOnlyLoops = 0;
-        bool ranClosureVerification = false;
+        string finalMessage = "";
+        string lastSentSignature = ""; // signature of the commands sent in the previous loop
+        int loopCount = 0;
+        int totalCommands = 0;
+        int totalReadOnlyCommands = 0;
+        int totalWriteCommands = 0;
+
+        string basePrompt = LlmPromptBuilder.GetAgenticSystemPrompt(taggingEnabled, searchEnabled);
+
+        // Stable for the whole run: keeps the system prefix cacheable across loops.
+        string systemContent = BuildSystemContent(basePrompt, currentDirectory);
 
         while (loopCount < maxLoops)
         {
             cancellationToken.ThrowIfCancellationRequested();
             loopCount++;
-            progress?.Report($"[Loop {loopCount}/{maxLoops}] Thinking...");
 
-            string loopDirContext = LlmPromptBuilder.BuildExtensionContext(currentDirectory);
-            string injectedFileContext = "";
-            bool injectedFileContextThisLoop = false;
-            if (selectedContextPolicy != null &&
-                selectedContextPolicy.UseFileContext &&
-                !string.Equals(selectedContextPolicy.Level, "none", StringComparison.OrdinalIgnoreCase))
+            // Refresh the snapshot if anything was written in a previous loop.
+            bool snapshotRefreshed = snapshotDirty;
+            if (snapshotRefreshed)
             {
-                if (!selectedContextPolicy.RefreshEachLoop && !string.IsNullOrWhiteSpace(cachedInjectedFileContext))
-                {
-                    injectedFileContext = cachedInjectedFileContext;
-                    injectedFileContextThisLoop = true;
-                }
-                else
-                {
-                    injectedFileContext = BuildInjectedFileContextSnapshot(currentDirectory, selectedContextPolicy);
-                    if (!string.IsNullOrWhiteSpace(injectedFileContext))
-                    {
-                        injectedFileContextThisLoop = true;
-                        if (!selectedContextPolicy.RefreshEachLoop)
-                            cachedInjectedFileContext = injectedFileContext;
-                    }
-                }
+                snapshot = LlmPromptBuilder.BuildAgentSnapshot(currentDirectory);
+                snapshotDirty = false;
             }
 
-            string loopState = BuildAgentLoopStateMessage(
-                loopCount,
-                maxLoops,
-                accumulatedExecutionChain,
-                selectedContextPolicy,
-                injectedFileContextThisLoop);
-            string loopSystemContent = BuildAgentSystemMessage(
-                systemPrompt,
-                currentDirectory,
-                loopDirContext,
-                loopState,
-                injectedFileContext);
-            var loopMessages = new List<object>
+            // Append volatile context as a trailing message instead of mutating the
+            // system prompt, and only when it actually changed. This keeps every
+            // request a strict prefix-extension of the previous one so the backend
+            // can reuse its KV cache instead of reprocessing the whole prompt.
+            bool includeSnapshot = !contextSent || snapshotRefreshed;
+            bool includeDigest = digestHistory.Count > lastDigestSent;
+            if (includeSnapshot || includeDigest)
             {
-                new { role = "system", content = loopSystemContent },
+                var ctxParts = new List<string>();
+                if (includeSnapshot)
+                    ctxParts.Add("[Current Directory Snapshot]\n" + snapshot);
+                if (includeDigest)
+                    ctxParts.Add("[Earlier work in this run]\n" + BuildDigest(digestHistory));
+                conversation.Add(new ConvEntry("user", new { role = "user", content = "[Context refresh]\n" + string.Join("\n\n", ctxParts) }, isContext: true));
+                contextSent = true;
+                lastDigestSent = digestHistory.Count;
+            }
+
+            var messages = new List<object>
+            {
+                new { role = "system", content = systemContent },
                 new { role = "user", content = userObjective }
             };
+            messages.AddRange(conversation.Select(e => e.Message));
+
+            progress?.Report($"[Loop {loopCount}/{maxLoops}] Thinking...");
 
             var requestData = new
             {
                 model = model,
-                messages = loopMessages,
+                messages = messages,
                 response_format = LlmPromptBuilder.GetAgenticJsonSchema(taggingEnabled, searchEnabled),
                 stream = false
             };
 
-            var json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
+            string json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
             LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount}", "", json);
 
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
-            
             string responseString;
             try
             {
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
                 var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, cancellationToken);
                 responseString = await response.Content.ReadAsStringAsync(cancellationToken);
-                
+
                 if (!response.IsSuccessStatusCode)
                 {
                     bool retried = false;
-                    if (response.StatusCode == System.Net.HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
+                    if (response.StatusCode == HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
                     {
-                        // Retry 1: text mode for backends that reject structured output variants.
-                        var retryRequestData = new
+                        // Retry once as plain text for backends that reject structured output variants.
+                        var textRequestData = new
                         {
                             model = model,
-                            messages = loopMessages,
+                            messages = messages,
                             response_format = new { type = "text" },
                             stream = false
                         };
-                        string retryJson = JsonSerializer.Serialize(retryRequestData, new JsonSerializerOptions { WriteIndented = true });
-                        LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount} Retry(text)", "", retryJson);
-
-                        using var retryContent = new StringContent(retryJson, Encoding.UTF8, "application/json");
-                        var retryResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, retryContent, cancellationToken);
-                        responseString = await retryResponse.Content.ReadAsStringAsync(cancellationToken);
-                        if (retryResponse.IsSuccessStatusCode)
+                        string textJson = JsonSerializer.Serialize(textRequestData, new JsonSerializerOptions { WriteIndented = true });
+                        using var textContent = new StringContent(textJson, Encoding.UTF8, "application/json");
+                        var textResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, textContent, cancellationToken);
+                        responseString = await textResponse.Content.ReadAsStringAsync(cancellationToken);
+                        if (textResponse.IsSuccessStatusCode)
                         {
                             retried = true;
                         }
                         else
                         {
-                            // Retry 2: no response_format.
-                            var retry2RequestData = new
-                            {
-                                model = model,
-                                messages = loopMessages,
-                                stream = false
-                            };
-                            string retry2Json = JsonSerializer.Serialize(retry2RequestData, new JsonSerializerOptions { WriteIndented = true });
-                            LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount} Retry(no_schema)", "", retry2Json);
-
-                            using var retry2Content = new StringContent(retry2Json, Encoding.UTF8, "application/json");
-                            var retry2Response = await LlmModelManager.HttpClient.PostAsync(requestUrl, retry2Content, cancellationToken);
-                            responseString = await retry2Response.Content.ReadAsStringAsync(cancellationToken);
-                            if (retry2Response.IsSuccessStatusCode)
-                            {
-                                retried = true;
-                            }
-                            else
-                            {
-                                LlmDebugLogger.LogError($"Agent loop API failed after retries: {retry2Response.StatusCode} - {responseString}");
-                            }
+                            // Retry once without any response_format.
+                            var noSchemaRequestData = new { model = model, messages = messages, stream = false };
+                            string noSchemaJson = JsonSerializer.Serialize(noSchemaRequestData, new JsonSerializerOptions { WriteIndented = true });
+                            using var noSchemaContent = new StringContent(noSchemaJson, Encoding.UTF8, "application/json");
+                            var noSchemaResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, noSchemaContent, cancellationToken);
+                            responseString = await noSchemaResponse.Content.ReadAsStringAsync(cancellationToken);
+                            retried = noSchemaResponse.IsSuccessStatusCode;
                         }
                     }
 
@@ -221,14 +224,8 @@ public class LlmAgentRunner
             }
             catch (Exception ex)
             {
-                progress?.Report($"[Repair] Agent returned malformed JSON. Attempting repair...");
-                var repaired = await TryRepairAgentResponseAsync(
-                    requestUrl,
-                    model,
-                    contentStr,
-                    taggingEnabled,
-                    searchEnabled,
-                    cancellationToken);
+                progress?.Report("[Repair] Agent returned malformed JSON. Attempting repair...");
+                var repaired = await TryRepairAgentResponseAsync(requestUrl, model, contentStr, taggingEnabled, searchEnabled, cancellationToken);
                 if (repaired != null)
                 {
                     agentResp = repaired;
@@ -244,330 +241,105 @@ public class LlmAgentRunner
 
             if (!string.IsNullOrEmpty(agentResp.Thought))
                 progress?.Report($"💡 Thought: {agentResp.Thought}");
-            if (!string.IsNullOrEmpty(agentResp.Plan))
-                progress?.Report($"📋 Plan: {agentResp.Plan}");
 
-            if (!contextPolicyLocked && loopCount == 1)
+            var commandsToExecute = SummarizeCommandsForExecutor(agentResp.Commands);
+
+            if (commandsToExecute.Count == 0)
             {
-                selectedContextPolicy = DetermineFirstLoopContextPolicy(agentResp, userObjective);
-                contextPolicyLocked = true;
-                progress?.Report($"📁 Context policy locked: {FormatContextPolicyForStatus(selectedContextPolicy)}");
-            }
-
-            var commandsToExecute = ApplyAgentPerLoopCommandPolicy(
-                agentResp.Commands,
-                out string policyNote,
-                out bool policySuppressedAllCommands);
-            if (!string.IsNullOrWhiteSpace(policyNote))
-                progress?.Report($"🧭 {policyNote}");
-
-            bool hasWriteCommands = commandsToExecute.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
-            string writeSignature = hasWriteCommands ? BuildWriteCommandSignature(commandsToExecute) : "";
-            string readOnlySignature = !hasWriteCommands && commandsToExecute.Any()
-                ? BuildReadOnlyCommandSignature(commandsToExecute)
-                : "";
-            int loopOpsCount = 0;
-
-            if (commandsToExecute.Any())
-            {
-                int readOnlyCount = commandsToExecute.Count(c => IsReadOnlyAgentCommand(c.Cmd));
-                totalCommandsExecuted += commandsToExecute.Count;
-                totalReadOnlyCommandsExecuted += readOnlyCount;
-                totalWriteCommandsExecuted += commandsToExecute.Count - readOnlyCount;
-
-                progress?.Report($"⚙️ Executing {commandsToExecute.Count} commands...");
-                var (feedbackList, ops) = executor.ExecuteAgenticCommands(commandsToExecute);
-                if (!string.IsNullOrWhiteSpace(policyNote))
-                    feedbackList.Insert(0, $"[policy] {policyNote}");
-                loopOpsCount = ops.Count;
-                allOps.AddRange(ops);
-                
-                string feedback = BuildAgentFeedbackForHistory(feedbackList);
-                string currentLoopSummary = BuildAgentLoopCarrySummary(loopCount, agentResp, commandsToExecute, loopOpsCount, policyNote);
-                accumulatedExecutionChain = AppendExecutionChain(accumulatedExecutionChain, loopCount, currentLoopSummary, feedback);
-                runNotes.Add($"Loop {loopCount}: Executed {commandsToExecute.Count} command(s); feedback items: {feedbackList.Count}; new ops: {loopOpsCount}.");
-                progress?.Report($"✅ Feedback received ({feedbackList.Count} items).");
-            }
-            else
-            {
-                var noExec = new StringBuilder();
-                noExec.AppendLine("System Execution Feedback:");
-                if (!string.IsNullOrWhiteSpace(policyNote))
-                    noExec.AppendLine($"- [policy] {policyNote}");
-                noExec.AppendLine("- No commands were executed in the previous loop.");
-                string noExecFeedback = noExec.ToString().TrimEnd();
-                string currentLoopSummary = BuildAgentLoopCarrySummary(loopCount, agentResp, commandsToExecute, loopOpsCount, policyNote);
-                accumulatedExecutionChain = AppendExecutionChain(accumulatedExecutionChain, loopCount, currentLoopSummary, noExecFeedback);
-            }
-
-            if (hasWriteCommands)
-            {
-                previousReadOnlyCommandSignature = null;
-                repeatedReadOnlyLoops = 0;
-
-                if (loopOpsCount == 0 &&
-                    !string.IsNullOrWhiteSpace(writeSignature) &&
-                    string.Equals(writeSignature, previousWriteCommandSignature, StringComparison.Ordinal))
-                {
-                    repeatedNoChangeWriteLoops++;
-                    if (repeatedNoChangeWriteLoops >= 1)
-                    {
-                        completed = allOps.Count > 0;
-                        stopReason = completed
-                            ? "Detected repeated write commands with no new changes after successful changes; treating request as complete."
-                            : "Detected repeated write commands with no new changes; stopping to avoid a loop.";
-                        progress?.Report($"🟡 [{stopReason}]");
-                        break;
-                    }
-                }
-                else if (loopOpsCount == 0 && !string.IsNullOrWhiteSpace(writeSignature))
-                {
-                    if (!seenNoChangeWriteSignatures.Add(writeSignature))
-                    {
-                        completed = allOps.Count > 0;
-                        stopReason = completed
-                            ? "Detected repeated no-change write command set; stopping to avoid a loop."
-                            : "Detected repeated no-change write commands; stopping to avoid a loop.";
-                        progress?.Report($"🟡 [{stopReason}]");
-                        break;
-                    }
-                    repeatedNoChangeWriteLoops = 0;
-                }
-                else
-                {
-                    if (!string.IsNullOrWhiteSpace(writeSignature))
-                        seenNoChangeWriteSignatures.Remove(writeSignature);
-                    repeatedNoChangeWriteLoops = 0;
-                }
-
-                previousWriteCommandSignature = writeSignature;
-            }
-            else
-            {
-                repeatedNoChangeWriteLoops = 0;
-                if (!string.IsNullOrWhiteSpace(readOnlySignature))
-                {
-                    if (string.Equals(readOnlySignature, previousReadOnlyCommandSignature, StringComparison.Ordinal))
-                    {
-                        repeatedReadOnlyLoops++;
-                        if (repeatedReadOnlyLoops >= 1)
-                        {
-                            completed = allOps.Count > 0;
-                            stopReason = completed
-                                ? "Detected repeated read-only verification with no further changes after successful writes; treating request as complete."
-                                : "Detected repeated read-only verification with no progress; stopping to avoid a loop.";
-                            progress?.Report($"🟡 [{stopReason}]");
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        repeatedReadOnlyLoops = 0;
-                    }
-
-                    previousReadOnlyCommandSignature = readOnlySignature;
-                }
-                else
-                {
-                    previousReadOnlyCommandSignature = null;
-                    repeatedReadOnlyLoops = 0;
-                }
-            }
-
-            if (agentResp.IsDone)
-            {
+                // Natural termination: the model returned no commands -> task is done.
                 completed = true;
-                stopReason = $"Agent marked task complete in loop {loopCount}.";
-                progress?.Report($"✨ [Agent finished successfully in {loopCount} loops]");
+                finalMessage = (agentResp.Message ?? "").Trim();
+                stopReason = "Agent reported the task complete.";
+                progress?.Report("✨ [Agent finished successfully]");
+                runNotes.Add($"Loop {loopCount}: task complete (model returned no commands).");
                 break;
             }
-            
-            if (!commandsToExecute.Any() && !agentResp.IsDone)
+
+            // Execute commands.
+            int readOnlyCount = commandsToExecute.Count(c => IsReadOnlyAgentCommand(c.Cmd));
+            totalCommands += commandsToExecute.Count;
+            totalReadOnlyCommands += readOnlyCount;
+            totalWriteCommands += commandsToExecute.Count - readOnlyCount;
+
+            progress?.Report($"⚙️ Executing {commandsToExecute.Count} command(s)...");
+            var (feedbackList, ops) = executor.ExecuteAgenticCommands(commandsToExecute);
+            allOps.AddRange(ops);
+
+            bool anyWrite = commandsToExecute.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
+            if (anyWrite)
+                snapshotDirty = true;
+
+            string feedback = BuildAgentFeedbackForHistory(feedbackList);
+            string loopSummary = SummarizeCommands(commandsToExecute);
+
+            runNotes.Add($"Loop {loopCount}: {loopSummary} ({ops.Count} op record(s))");
+
+            progress?.Report($"✅ Feedback received ({feedbackList.Count} items).");
+
+            // Real per-loop turn in history. Include the commands the model sent
+            // so the next loop sees what it already did (and avoids repeating it).
+            var turnParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(agentResp.Thought))
+                turnParts.Add($"Thought: {agentResp.Thought}");
+            if (!string.IsNullOrWhiteSpace(loopSummary) && !string.Equals(loopSummary, "no commands", StringComparison.OrdinalIgnoreCase))
+                turnParts.Add($"Sent: {loopSummary}");
+            string assistantTurn = turnParts.Count > 0 ? string.Join(" ", turnParts) : "(no thought)";
+
+            // Guard against the model repeating the exact same command(s) back-to-back:
+            // tell it plainly what came back so it changes what it does.
+            if (!string.IsNullOrWhiteSpace(loopSummary) && loopSummary == lastSentSignature)
             {
-                if (policySuppressedAllCommands)
-                {
-                    progress?.Report("🟡 [Policy suppressed redundant commands; continuing to next loop.]");
-                    continue;
-                }
-
-                stopReason = "Agent output no commands and did not set is_done.";
-                progress?.Report($"⚠️ [{stopReason}]");
-                break;
+                feedback += "\n[Notice] You sent this exact command(s) in the immediately previous loop. The feedback above is what came back. Change your approach, or return commands:[] with your final message.";
             }
+            lastSentSignature = loopSummary;
 
+            conversation.Add(new ConvEntry("assistant", new { role = "assistant", content = assistantTurn }));
+            conversation.Add(new ConvEntry("user", new { role = "user", content = feedback }));
+            turnSummaries.Add($"Loop {loopCount}: {loopSummary}");
+
+            // Bounded history: summarize older turns into the digest. NOTE: every dropped
+            // message shifts the token prefix and forces the backend to reprocess, so we
+            // count real turns (context refresh messages don't count) and the cap is
+            // generous enough that typical runs never trim at all.
+            int verbatimTurns = conversation.Count(e => !e.IsContext && e.Role == "assistant");
+            while (verbatimTurns > maxVerbatimTurns)
+            {
+                // Drop oldest assistant turn + its feedback turn, skipping context refreshes.
+                int idx = conversation.FindIndex(e => !e.IsContext);
+                if (idx < 0) break;
+                conversation.RemoveAt(idx); // oldest assistant turn
+                int after = idx;
+                while (after < conversation.Count && conversation[after].IsContext) after++;
+                if (after < conversation.Count) conversation.RemoveAt(after); // its feedback turn
+                string dropped = turnSummaries.Count > 0 ? turnSummaries[0] : "(older loop)";
+                if (turnSummaries.Count > 0) turnSummaries.RemoveAt(0);
+                digestHistory.Enqueue(dropped);
+                // Trim digest queue.
+                while (digestHistory.Count > maxDigestEntries)
+                    digestHistory.Dequeue();
+                verbatimTurns--;
+            }
+        }
+
+        if (!completed && string.IsNullOrEmpty(stopReason))
+        {
             if (loopCount >= maxLoops)
             {
-                stopReason = $"Reached max loop limit ({maxLoops}).";
-                progress?.Report($"🛑 [Agent reached max loop limit ({maxLoops})]");
+                stopReason = $"Reached max step limit ({maxLoops}) without the model reporting completion.";
+                progress?.Report($"🛑 [{stopReason}]");
+            }
+            else
+            {
+                stopReason = "Loop ended unexpectedly.";
             }
         }
 
-        if (!completed &&
-            loopCount >= maxLoops &&
-            allOps.Count > 0)
+        if (string.IsNullOrWhiteSpace(finalMessage))
         {
-            ranClosureVerification = true;
-            progress?.Report("[Closure Verification] Checking completion and applying minimal fixes if needed...");
-
-            LlmAgentContextPolicy? effectiveClosurePolicy = selectedContextPolicy;
-            if (effectiveClosurePolicy == null ||
-                !effectiveClosurePolicy.UseFileContext ||
-                string.Equals(effectiveClosurePolicy.Level, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!IsClearlyPatternOnlyTask(userObjective))
-                {
-                    effectiveClosurePolicy = new LlmAgentContextPolicy
-                    {
-                        UseFileContext = true,
-                        Level = "names",
-                        Path = "./",
-                        RefreshEachLoop = true
-                    };
-                }
-            }
-
-            string loopDirContext = LlmPromptBuilder.BuildExtensionContext(currentDirectory);
-            string injectedFileContext = "";
-            bool injectedFileContextThisLoop = false;
-            if (effectiveClosurePolicy != null &&
-                effectiveClosurePolicy.UseFileContext &&
-                !string.Equals(effectiveClosurePolicy.Level, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!effectiveClosurePolicy.RefreshEachLoop && !string.IsNullOrWhiteSpace(cachedInjectedFileContext))
-                {
-                    injectedFileContext = cachedInjectedFileContext;
-                    injectedFileContextThisLoop = true;
-                }
-                else
-                {
-                    injectedFileContext = BuildInjectedFileContextSnapshot(currentDirectory, effectiveClosurePolicy);
-                    if (!string.IsNullOrWhiteSpace(injectedFileContext))
-                        injectedFileContextThisLoop = true;
-                }
-            }
-
-            string closureState = BuildAgentClosureStateMessage(
-                maxLoops,
-                accumulatedExecutionChain,
-                effectiveClosurePolicy,
-                injectedFileContextThisLoop);
-            string closureSystemContent = BuildAgentSystemMessage(
-                systemPrompt,
-                currentDirectory,
-                loopDirContext,
-                closureState,
-                injectedFileContext);
-            var closureMessages = new List<object>
-            {
-                new { role = "system", content = closureSystemContent },
-                new { role = "user", content = userObjective }
-            };
-
-            var closureRequestData = new
-            {
-                model = model,
-                messages = closureMessages,
-                response_format = LlmPromptBuilder.GetAgenticJsonSchema(taggingEnabled, searchEnabled),
-                stream = false
-            };
-
-            var closureJson = JsonSerializer.Serialize(closureRequestData, new JsonSerializerOptions { WriteIndented = true });
-            LlmDebugLogger.LogRequest("", "Agent Closure Verification", "", closureJson);
-
-            try
-            {
-                using var closureContent = new StringContent(closureJson, Encoding.UTF8, "application/json");
-                var closureResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, closureContent, cancellationToken);
-                var closureResponseString = await closureResponse.Content.ReadAsStringAsync(cancellationToken);
-
-                if (closureResponse.IsSuccessStatusCode)
-                {
-                    string closureContentStr = LlmModelManager.ExtractAssistantContent(closureResponseString);
-                    if (string.IsNullOrWhiteSpace(closureContentStr))
-                        closureContentStr = closureResponseString;
-
-                    var closureResp = LlmParsers.ParseAgenticResponse(closureContentStr);
-                    var closureCommands = ApplyAgentPerLoopCommandPolicy(
-                        closureResp.Commands,
-                        out string closurePolicyNote,
-                        out bool closureSuppressedAllCommands);
-
-                    int closureOpsCount = 0;
-                    if (closureCommands.Any())
-                    {
-                        int closureReadOnlyCount = closureCommands.Count(c => IsReadOnlyAgentCommand(c.Cmd));
-                        totalCommandsExecuted += closureCommands.Count;
-                        totalReadOnlyCommandsExecuted += closureReadOnlyCount;
-                        totalWriteCommandsExecuted += closureCommands.Count - closureReadOnlyCount;
-
-                        var (closureFeedbackList, closureOps) = executor.ExecuteAgenticCommands(closureCommands);
-                        if (!string.IsNullOrWhiteSpace(closurePolicyNote))
-                            closureFeedbackList.Insert(0, $"[policy] {closurePolicyNote}");
-
-                        closureOpsCount = closureOps.Count;
-                        allOps.AddRange(closureOps);
-                        string closureFeedback = BuildAgentFeedbackForHistory(closureFeedbackList);
-                        string closureSummary = BuildAgentLoopCarrySummary(maxLoops + 1, closureResp, closureCommands, closureOpsCount, closurePolicyNote);
-                        accumulatedExecutionChain = AppendExecutionChain(accumulatedExecutionChain, maxLoops + 1, closureSummary, closureFeedback);
-                        runNotes.Add($"Closure verification: Executed {closureCommands.Count} command(s); feedback items: {closureFeedbackList.Count}; new ops: {closureOpsCount}.");
-                    }
-                    else
-                    {
-                        string closureNoExecFeedback = "System Execution Feedback:\n- No commands were executed in closure verification.";
-                        string closureSummary = BuildAgentLoopCarrySummary(maxLoops + 1, closureResp, closureCommands, closureOpsCount, closurePolicyNote);
-                        accumulatedExecutionChain = AppendExecutionChain(accumulatedExecutionChain, maxLoops + 1, closureSummary, closureNoExecFeedback);
-                        runNotes.Add("Closure verification: No commands executed.");
-                    }
-
-                    if (closureResp.IsDone)
-                    {
-                        completed = true;
-                        stopReason = "Closure verification confirmed completion.";
-                        progress?.Report("✨ [Closure verification marked task complete]");
-                    }
-                    else if (!closureCommands.Any() && !closureSuppressedAllCommands)
-                    {
-                        completed = true;
-                        stopReason = "Closure verification found no further actions after prior successful changes; treated as complete.";
-                        progress?.Report("🟢 [Closure verification found no further actions; treated as complete]");
-                    }
-                    else if (closureOpsCount > 0)
-                    {
-                        completed = true;
-                        stopReason = "Closure verification applied final corrections.";
-                        progress?.Report("🟢 [Closure verification applied final corrections]");
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                LlmDebugLogger.LogError($"Closure verification failed: {ex.Message}");
-            }
+            finalMessage = BuildAgentFallbackResponse(allOps.Count, completed, stopReason);
         }
 
-        if (string.IsNullOrWhiteSpace(stopReason))
-            stopReason = completed ? "Completed." : "Stopped.";
-        else if (ranClosureVerification && completed && stopReason.StartsWith("Reached max loop limit", StringComparison.OrdinalIgnoreCase))
-            stopReason = "Closure verification completed after max loop budget.";
-
-        string finalResponse = await GenerateAgentFinalResponseAsync(
-            userObjective,
-            runNotes,
-            allOps.Count,
-            loopCount,
-            completed,
-            stopReason,
-            model,
-            requestUrl,
-            cancellationToken);
-        LastAgentFinalResponse = string.IsNullOrWhiteSpace(finalResponse)
-            ? BuildAgentFallbackResponse(allOps.Count, completed, stopReason)
-            : finalResponse;
-
+        LastAgentFinalResponse = finalMessage;
         LastAgentRunReport = new LlmAgentRunReport
         {
             Request = userObjective,
@@ -575,853 +347,296 @@ public class LlmAgentRunner
             LoopsUsed = loopCount,
             MaxLoops = maxLoops,
             Completed = completed,
-            ClosureVerificationRan = ranClosureVerification,
-            CommandsExecuted = totalCommandsExecuted,
-            ReadOnlyCommandsExecuted = totalReadOnlyCommandsExecuted,
-            WriteCommandsExecuted = totalWriteCommandsExecuted,
+            CommandsExecuted = totalCommands,
+            ReadOnlyCommandsExecuted = totalReadOnlyCommands,
+            WriteCommandsExecuted = totalWriteCommands,
             UndoOperationRecords = allOps.Count,
             StopReason = stopReason,
-            Events = runNotes.TakeLast(12).ToList(),
-            ModelSummary = LastAgentFinalResponse,
-            FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+            Events = runNotes,
+            ModelSummary = finalMessage,
+            FinishedUtc = DateTime.UtcNow.ToString("o")
         };
-        
+
+        if (!string.IsNullOrWhiteSpace(stopReason))
+            LlmDebugLogger.LogError($"Agent loop finished: {stopReason}");
+
         return allOps;
     }
 
-    private async Task<string> GenerateAgentFinalResponseAsync(
-        string userObjective,
-        List<string> runNotes,
-        int operationCount,
-        int loopsUsed,
-        bool completed,
-        string stopReason,
-        string model,
-        string requestUrl,
-        CancellationToken cancellationToken)
+    // ----- helpers -----
+
+    private static string BuildSystemContent(string basePrompt, string currentDirectory)
     {
-        try
-        {
-            string systemPrompt = "You write final user-facing summaries for autonomous file assistant runs.";
-            string notes = runNotes.Count == 0
-                ? "(no notable intermediate events)"
-                : string.Join("\n", runNotes.TakeLast(8));
+        // Deliberately contains NOTHING volatile (no snapshot, no digests) so it is
+        // byte-identical on every loop of a run and the backend can reuse its KV cache.
+        var sb = new StringBuilder();
+        sb.Append(basePrompt.TrimEnd());
+        sb.AppendLine();
+        sb.AppendLine();
+        sb.AppendLine("Current directory: " + currentDirectory);
+        return sb.ToString();
+    }
 
-            string summaryPrompt =
-                $"User request:\n{userObjective}\n\n" +
-                "Run result:\n" +
-                $"- loops used: {loopsUsed}\n" +
-                $"- completed flag: {completed}\n" +
-                $"- undo operation records: {operationCount}\n" +
-                $"- stop reason: {stopReason}\n\n" +
-                $"Events:\n{notes}\n\n" +
-                "Write a direct reply to the user with:\n" +
-                "1) what was done,\n" +
-                "2) what is uncertain or failed (if any),\n" +
-                "3) what they can do next if needed.\n\n" +
-                "Return STRICT JSON only: {\"message\":\"...\"}.";
-
-            var requestData = new
-            {
-                model = model,
-                messages = new[]
-                {
-                    new { role = "system", content = systemPrompt },
-                    new { role = "user", content = summaryPrompt }
-                },
-                response_format = new
-                {
-                    type = "json_schema",
-                    json_schema = new
-                    {
-                        name = "agent_final_response",
-                        strict = true,
-                        schema = new
-                        {
-                            type = "object",
-                            properties = new
-                            {
-                                message = new { type = "string" }
-                            },
-                            required = new[] { "message" },
-                            additionalProperties = false
-                        }
-                    }
-                },
-                stream = false
-            };
-
-            var json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
-            LlmDebugLogger.LogRequest("", "Agent Final Response", systemPrompt, json);
-
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, cancellationToken);
-            var responseString = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                LlmDebugLogger.LogError($"Agent final response API failed: {response.StatusCode} - {responseString}");
-                return "";
-            }
-
-            string messageRaw = LlmModelManager.ExtractAssistantContent(responseString);
-            if (!string.IsNullOrWhiteSpace(messageRaw))
-            {
-                try
-                {
-                    string cleanJson = LlmParsers.ExtractJsonObject(messageRaw);
-                    using var doc = JsonDocument.Parse(cleanJson);
-                    if (doc.RootElement.TryGetProperty("message", out var msgElem))
-                    {
-                        string msg = msgElem.GetString() ?? "";
-                        if (!string.IsNullOrWhiteSpace(msg))
-                        {
-                            LlmDebugLogger.LogResponse(msg);
-                            return msg.Trim();
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    LlmDebugLogger.LogError($"Agent final response parse failed: {ex.Message}");
-                }
-
-                // Some models ignore json_schema and return plain text.
-                // Use it as-is so the user still gets a final response.
-                string plain = messageRaw.Trim();
-                if (!string.IsNullOrWhiteSpace(plain))
-                {
-                    LlmDebugLogger.LogResponse(plain);
-                    return plain;
-                }
-            }
-
-            return "";
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            LlmDebugLogger.LogError($"Agent final response failed: {ex.Message}");
-            return "";
-        }
+    private static string BuildDigest(Queue<string> digestHistory)
+    {
+        // Older summaries dropped from the verbatim conversation, oldest first.
+        return string.Join("\n", digestHistory.TakeLast(maxDigestEntries));
     }
 
     private static string BuildAgentFallbackResponse(int operationCount, bool completed, string stopReason)
     {
+        string opsText = operationCount > 0
+            ? $"{operationCount} file operation record(s) were made."
+            : "No file changes were made.";
         if (completed)
         {
-            if (operationCount > 0)
-                return $"Done. I completed the task and recorded {operationCount} undoable operation(s).";
-            return "Done. I completed the task.";
+            return $"Done — {opsText}";
         }
-
-        if (operationCount > 0)
-            return $"I made some changes ({operationCount} undoable operation(s)), but the run ended early: {stopReason}";
-
-        return $"I could not complete the task: {stopReason}";
-    }
-    
-    // --- Helper Methods ---
-
-    private static string BuildAgentLoopStateMessage(
-        int loopCount,
-        int maxLoops,
-        string executionChain,
-        LlmAgentContextPolicy? contextPolicy,
-        bool injectedFileContextThisLoop)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("[Loop State]");
-        sb.AppendLine($"- loop: {loopCount}/{maxLoops}");
-        sb.AppendLine("- execution policy: multiple create_folder commands are allowed in one loop.");
-        sb.AppendLine("- execution policy: for file-modifying writes, keep operations incremental; all move commands are allowed in one loop.");
-        sb.AppendLine("- avoid repeating writes that previously produced no new changes.");
-        sb.AppendLine("- if more writes are needed, keep is_done=false and continue next loop.");
-        sb.AppendLine("- after successful writes, one targeted verification pass is usually enough; do not repeat the same verification commands unless feedback shows a concrete mismatch.");
-        if (contextPolicy == null)
+        if (!string.IsNullOrWhiteSpace(stopReason))
         {
-            sb.AppendLine("- persistent file context: not selected yet.");
+            return $"Stopped — {opsText} Reason: {stopReason}";
         }
-        else if (contextPolicy.UseFileContext && !string.Equals(contextPolicy.Level, "none", StringComparison.OrdinalIgnoreCase))
-        {
-            string path = string.IsNullOrWhiteSpace(contextPolicy.Path) ? "./" : contextPolicy.Path!;
-            sb.AppendLine($"- persistent file context: ON (level={contextPolicy.Level}, path={path}, refresh_each_loop={contextPolicy.RefreshEachLoop}).");
-            sb.AppendLine($"- file context injected this loop: {injectedFileContextThisLoop}.");
-            sb.AppendLine("- when injected context covers the same path/level, avoid list_dir and continue with next actions.");
-        }
-        else
-        {
-            sb.AppendLine("- persistent file context: OFF.");
-        }
-        sb.AppendLine();
-        sb.AppendLine("Accumulated execution chain:");
-        sb.AppendLine(string.IsNullOrWhiteSpace(executionChain) ? "(none)" : executionChain);
-        return sb.ToString().TrimEnd();
+        return $"Stopped — {opsText}";
     }
 
-    private static string BuildAgentClosureStateMessage(
-        int maxLoops,
-        string executionChain,
-        LlmAgentContextPolicy? contextPolicy,
-        bool injectedFileContextThisLoop)
+    private static string SummarizeCommands(List<LlmCommand> commands)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("[Closure Verification]");
-        sb.AppendLine($"- main loop budget ({maxLoops}) has been reached.");
-        sb.AppendLine("- first verify whether the user request is already fully satisfied using current and injected context.");
-        sb.AppendLine("- if satisfied: set is_done=true and return no commands.");
-        sb.AppendLine("- if not satisfied: output only minimal corrective commands and keep is_done=false.");
-        sb.AppendLine("- you may move files again to correct mistakes.");
-        sb.AppendLine("- do not repeat the same verification command set twice in closure verification.");
-        if (contextPolicy != null && contextPolicy.UseFileContext && !string.Equals(contextPolicy.Level, "none", StringComparison.OrdinalIgnoreCase))
-        {
-            sb.AppendLine($"- persistent file context is ON (level={contextPolicy.Level}, injected={injectedFileContextThisLoop}).");
-            sb.AppendLine("- avoid redundant list_dir when injected context already covers your check path.");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("Accumulated execution chain:");
-        sb.AppendLine(string.IsNullOrWhiteSpace(executionChain) ? "(none)" : executionChain);
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string AppendExecutionChain(string existingChain, int loopNumber, string loopSummary, string loopFeedback)
-    {
-        var sb = new StringBuilder();
-        string normalizedExistingChain = NormalizeHistoricalExecutionChain(existingChain);
-        if (!string.IsNullOrWhiteSpace(normalizedExistingChain) && !string.Equals(normalizedExistingChain, "(none)", StringComparison.Ordinal))
-        {
-            sb.AppendLine(normalizedExistingChain.TrimEnd());
-            sb.AppendLine();
-        }
-
-        sb.AppendLine($"=== Loop {loopNumber} ===");
-        sb.AppendLine("Summary:");
-        sb.AppendLine(string.IsNullOrWhiteSpace(loopSummary) ? "(none)" : loopSummary.TrimEnd());
-        sb.AppendLine();
-        sb.AppendLine("Feedback:");
-        sb.AppendLine(string.IsNullOrWhiteSpace(loopFeedback) ? "(none)" : loopFeedback.TrimEnd());
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string NormalizeHistoricalExecutionChain(string chain)
-    {
-        if (string.IsNullOrWhiteSpace(chain) || string.Equals(chain, "(none)", StringComparison.Ordinal))
-            return chain;
-
-        var sections = SplitExecutionChainSections(chain);
-        if (sections.Count <= 1)
-            return chain;
-
-        for (int i = 0; i < sections.Count - 1; i++)
-            sections[i] = CompactListDirDetailsInSection(sections[i]);
-
-        return string.Join(Environment.NewLine + Environment.NewLine, sections.Select(s => s.TrimEnd()));
-    }
-
-    private static List<string> SplitExecutionChainSections(string chain)
-    {
-        var result = new List<string>();
-        var matches = Regex.Matches(chain, @"(?m)^=== Loop \d+ ===\s*$");
-        if (matches.Count == 0)
-        {
-            result.Add(chain);
-            return result;
-        }
-
-        for (int i = 0; i < matches.Count; i++)
-        {
-            int start = matches[i].Index;
-            int end = i + 1 < matches.Count ? matches[i + 1].Index : chain.Length;
-            result.Add(chain.Substring(start, end - start).TrimEnd());
-        }
-
-        return result;
-    }
-
-    private static string CompactListDirDetailsInSection(string section)
-    {
-        var normalized = section.Replace("\r\n", "\n").Replace('\r', '\n');
-        var lines = normalized.Split('\n');
-        var sb = new StringBuilder();
-        bool skippingListDirDetails = false;
-
-        foreach (var line in lines)
-        {
-            string trimmed = line.TrimStart();
-
-            if (!skippingListDirDetails &&
-                (trimmed.StartsWith("- [list_dir ", StringComparison.OrdinalIgnoreCase) ||
-                 trimmed.StartsWith("[list_dir ", StringComparison.OrdinalIgnoreCase)))
-            {
-                int idx = line.IndexOf("[list_dir ", StringComparison.OrdinalIgnoreCase);
-                string listDirHeader = idx >= 0 ? line.Substring(idx).TrimEnd() : trimmed;
-                string prefix = trimmed.StartsWith("- ", StringComparison.Ordinal) ? "- " : "";
-                sb.AppendLine($"{prefix}{listDirHeader} (details omitted from older loop feedback)");
-                skippingListDirDetails = true;
-                continue;
-            }
-
-            if (skippingListDirDetails)
-            {
-                if (trimmed.StartsWith("- ", StringComparison.Ordinal) ||
-                    trimmed.StartsWith("Write commands attempted:", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("System Execution Feedback:", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("Summary:", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("Feedback:", StringComparison.OrdinalIgnoreCase))
-                {
-                    skippingListDirDetails = false;
-                }
-                else
-                {
-                    continue;
-                }
-            }
-
-            sb.AppendLine(line);
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string BuildAgentSystemMessage(
-        string systemPrompt,
-        string currentDirectory,
-        string loopDirContext,
-        string stateMessage,
-        string? injectedFileContext)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine(systemPrompt.TrimEnd());
-        sb.AppendLine();
-        sb.AppendLine($"[Current Context - {currentDirectory}]:");
-        sb.AppendLine(loopDirContext);
-
-        if (!string.IsNullOrWhiteSpace(injectedFileContext))
-        {
-            sb.AppendLine();
-            sb.AppendLine("[Injected File Context]");
-            sb.AppendLine(injectedFileContext.Trim());
-        }
-
-        if (!string.IsNullOrWhiteSpace(stateMessage))
-        {
-            sb.AppendLine();
-            sb.AppendLine(stateMessage.Trim());
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
-    private static LlmAgentContextPolicy DetermineFirstLoopContextPolicy(LlmAgentResponse response, string? userObjective)
-    {
-        var normalized = NormalizeContextPolicy(response.ContextPolicy);
-        if (normalized != null)
-            return normalized;
-
-        var firstListDir = (response.Commands ?? new List<LlmCommand>())
-            .FirstOrDefault(c => string.Equals(c.Cmd, "list_dir", StringComparison.OrdinalIgnoreCase));
-        if (firstListDir != null)
-        {
-            return new LlmAgentContextPolicy
-            {
-                UseFileContext = true,
-                Level = firstListDir.IncludeMetadata ? "metadata" : "names",
-                Path = string.IsNullOrWhiteSpace(firstListDir.Path) ? "./" : firstListDir.Path,
-                RefreshEachLoop = true
-            };
-        }
-
-        if (IsClearlyPatternOnlyTask(userObjective))
-        {
-            return new LlmAgentContextPolicy
-            {
-                UseFileContext = false,
-                Level = "none",
-                Path = "./",
-                RefreshEachLoop = true
-            };
-        }
-
-        return new LlmAgentContextPolicy
-        {
-            UseFileContext = true,
-            Level = "names",
-            Path = "./",
-            RefreshEachLoop = true
-        };
-    }
-
-    private static bool IsClearlyPatternOnlyTask(string? objective)
-    {
-        if (string.IsNullOrWhiteSpace(objective))
-            return false;
-
-        string text = objective.ToLowerInvariant();
-        bool hasExtensionMoveSignal =
-            text.Contains("move all .") ||
-            text.Contains("move *.") ||
-            text.Contains("by extension") ||
-            text.Contains("all jpg") ||
-            text.Contains("all jpeg") ||
-            text.Contains("all png") ||
-            text.Contains("all webp") ||
-            text.Contains("all bmp");
-
-        bool hasConditionalSignal =
-            text.Contains("if ") ||
-            text.Contains("cyrillic") ||
-            text.Contains("filename") ||
-            text.Contains("file name") ||
-            text.Contains("contains") ||
-            text.Contains("starts with") ||
-            text.Contains("ends with") ||
-            text.Contains("except") ||
-            text.Contains("but ") ||
-            text.Contains("split");
-
-        return hasExtensionMoveSignal && !hasConditionalSignal;
-    }
-
-    private static LlmAgentContextPolicy? NormalizeContextPolicy(LlmAgentContextPolicy? policy)
-    {
-        if (policy == null)
-            return null;
-
-        string level = (policy.Level ?? "none").Trim().ToLowerInvariant();
-        if (level != "none" && level != "names" && level != "metadata")
-            level = "names";
-
-        bool useFileContext = policy.UseFileContext && level != "none";
-        if (!useFileContext)
-            level = "none";
-
-        return new LlmAgentContextPolicy
-        {
-            UseFileContext = useFileContext,
-            Level = level,
-            Path = string.IsNullOrWhiteSpace(policy.Path) ? "./" : policy.Path,
-            RefreshEachLoop = policy.RefreshEachLoop
-        };
-    }
-
-    private static string FormatContextPolicyForStatus(LlmAgentContextPolicy? policy)
-    {
-        if (policy == null)
-            return "none (default).";
-        if (!policy.UseFileContext || string.Equals(policy.Level, "none", StringComparison.OrdinalIgnoreCase))
-            return "off.";
-
-        string path = string.IsNullOrWhiteSpace(policy.Path) ? "./" : policy.Path!;
-        return $"on (level={policy.Level}, path={path}, refresh_each_loop={policy.RefreshEachLoop}).";
-    }
-
-    private static string BuildInjectedFileContextSnapshot(string currentDirectory, LlmAgentContextPolicy policy)
-    {
-        try
-        {
-            string resolvedPath = ResolveAgentContextPath(currentDirectory, policy.Path);
-            if (!Directory.Exists(resolvedPath))
-                return $"[Injected File Context]\n- path: {resolvedPath}\n- error: directory not found";
-
-            const int maxItems = 140;
-            var items = new DirectoryInfo(resolvedPath).GetFileSystemInfos("*", SearchOption.TopDirectoryOnly);
-            var sb = new StringBuilder();
-            sb.AppendLine("[Injected File Context]");
-            sb.AppendLine($"- path: {resolvedPath}");
-            sb.AppendLine($"- level: {policy.Level}");
-            sb.AppendLine($"- refreshed_utc: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
-            sb.AppendLine("- entries:");
-
-            int count = 0;
-            foreach (var item in items)
-            {
-                if (count >= maxItems)
-                    break;
-
-                if (item is DirectoryInfo)
-                {
-                    sb.AppendLine($"[DIR]  {item.Name}");
-                }
-                else if (string.Equals(policy.Level, "metadata", StringComparison.OrdinalIgnoreCase) && item is FileInfo fi)
-                {
-                    sb.AppendLine($"[FILE] {item.Name} ({fi.Length} bytes, {fi.LastWriteTimeUtc:yyyy-MM-dd})");
-                }
-                else
-                {
-                    sb.AppendLine($"[FILE] {item.Name}");
-                }
-
-                count++;
-            }
-
-            if (items.Length > maxItems)
-                sb.AppendLine($"...(truncated {items.Length - maxItems} more entries)");
-            sb.AppendLine($"[summary] total_items={items.Length}");
-
-            return sb.ToString().TrimEnd();
-        }
-        catch (Exception ex)
-        {
-            return $"[Injected File Context]\n- error: {ex.Message}";
-        }
-    }
-
-    private static string ResolveAgentContextPath(string baseDirectory, string? requestedPath)
-    {
-        if (string.IsNullOrWhiteSpace(requestedPath))
-            return Path.GetFullPath(baseDirectory);
-
-        string path = requestedPath.Trim();
-        if (path == "~" || path == "." || path == "./" || path == ".\\")
-            return Path.GetFullPath(baseDirectory);
-
-        if (path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
-            path = "." + path.Substring(1);
-
-        if ((path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith(".\\", StringComparison.Ordinal)) &&
-            path.Length > 2)
-        {
-            string afterDot = path.Substring(2);
-            if (Path.IsPathRooted(afterDot))
-                return Path.GetFullPath(afterDot);
-        }
-
-        if (Path.IsPathRooted(path))
-            return Path.GetFullPath(path);
-
-        return Path.GetFullPath(Path.Combine(baseDirectory, path));
-    }
-
-    private static string BuildAgentLoopCarrySummary(
-        int loopNumber,
-        LlmAgentResponse response,
-        List<LlmCommand> executedCommands,
-        int newOps,
-        string policyNote)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"Loop {loopNumber} summary:");
-        if (!string.IsNullOrWhiteSpace(policyNote))
-            sb.AppendLine($"- policy: {policyNote}");
-        if (!string.IsNullOrWhiteSpace(response.Plan))
-            sb.AppendLine($"- plan: {TrimForHistory(response.Plan, 1200)}");
-        sb.AppendLine($"- commands: {SummarizeAgentCommands(executedCommands)}");
-        sb.AppendLine($"- new_ops: {newOps}");
-        sb.AppendLine($"- is_done: {response.IsDone}");
-
-        bool onlyCreateFolder = executedCommands.Count > 0 &&
-            executedCommands.All(c => string.Equals(c.Cmd, "create_folder", StringComparison.OrdinalIgnoreCase));
-        if (onlyCreateFolder && newOps == 0)
-        {
-            sb.AppendLine("- next_hint: folder preparation likely complete; avoid repeating create_folder and continue with list_dir/move.");
-        }
-
-        bool hasMove = executedCommands.Any(c => string.Equals(c.Cmd, "move", StringComparison.OrdinalIgnoreCase));
-        if (hasMove && newOps > 0)
-        {
-            sb.AppendLine("- next_hint: continue remaining move steps, or set is_done=true if the request is fully satisfied.");
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string SummarizeAgentCommands(List<LlmCommand> commands)
-    {
-        if (commands == null || commands.Count == 0)
-            return "(none)";
-
+        if (commands == null || commands.Count == 0) return "no commands";
         var parts = new List<string>();
-        foreach (var cmd in commands.Take(4))
+        foreach (var cmd in commands.Take(6))
         {
-            string name = (cmd.Cmd ?? "").Trim().ToLowerInvariant();
+            string name = (cmd.Cmd ?? "?").ToLowerInvariant();
             switch (name)
             {
                 case "move":
-                    string src = cmd.Files != null && cmd.Files.Count > 0
-                        ? $"{cmd.Files.Count} file(s)"
-                        : (!string.IsNullOrWhiteSpace(cmd.Pattern) ? $"pattern {cmd.Pattern}" : "unspecified source");
-                    parts.Add($"move {src} -> {cmd.To}");
+                    string moveDesc = !string.IsNullOrWhiteSpace(cmd.Pattern)
+                        ? $"pattern '{cmd.Pattern}'"
+                        : $"{cmd.Files?.Count ?? 0} file(s)";
+                    parts.Add($"move {moveDesc} -> {cmd.To}");
+                    break;
+                case "rename":
+                    parts.Add($"rename {cmd.File} -> {cmd.NewName}");
                     break;
                 case "create_folder":
                     parts.Add($"create_folder {cmd.Path}");
                     break;
+                case "create_file":
+                    parts.Add($"create_file {cmd.Name}");
+                    break;
                 case "list_dir":
-                    parts.Add($"list_dir {cmd.Path}");
+                    parts.Add($"list_dir {cmd.Path ?? "./"}");
+                    break;
+                case "read":
+                    parts.Add($"read {cmd.Path}");
                     break;
                 case "search":
-                    parts.Add($"search {cmd.Pattern} in {cmd.Root}");
+                    parts.Add($"search {cmd.Pattern ?? "?"}");
+                    break;
+                case "search_tags":
+                    parts.Add($"search_tags [{(cmd.Tags != null ? string.Join(",", cmd.Tags) : "?")}]");
+                    break;
+                case "tag":
+                    parts.Add($"tag {cmd.Files?.Count ?? 0} file(s)");
                     break;
                 default:
                     parts.Add(name);
                     break;
             }
         }
-
-        if (commands.Count > 4)
-            parts.Add($"+{commands.Count - 4} more");
-
+        if (commands.Count > 6) parts.Add($"+{commands.Count - 6} more");
         return string.Join("; ", parts);
     }
 
-    private static string TrimForHistory(string? text, int maxLen)
+    private static List<LlmCommand> SummarizeCommandsForExecutor(List<LlmCommand> commands)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            return "";
+        // Dedup identical commands (same cmd + same key args) — the model often repeats
+        // the same command twice in one loop.
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<LlmCommand>();
+        foreach (var cmd in commands ?? new List<LlmCommand>())
+        {
+            if (cmd == null || string.IsNullOrWhiteSpace(cmd.Cmd)) continue;
+            string key = $"{(cmd.Cmd ?? "").ToLowerInvariant()}|{cmd.Path}|{cmd.Root}|{cmd.Pattern}|{cmd.To}|{cmd.File}|{cmd.NewName}|{cmd.Name}|{(cmd.Tags != null ? string.Join(",", cmd.Tags) : "")}|{(cmd.Files != null ? string.Join(",", cmd.Files) : "")}";
+            if (!seen.Add(key)) continue;
+            result.Add(cmd);
+        }
+        return result;
+    }
 
-        string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-        if (normalized.Length <= maxLen)
-            return normalized;
+    private static bool IsReadOnlyAgentCommand(string? cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd)) return false;
+        return LlmParsers.IsReadOnlyAgentCommand(cmd);
+    }
 
-        return normalized.Substring(0, maxLen) + "...";
+    private static bool IsLikelyChannelError(string? responseText)
+    {
+        if (string.IsNullOrWhiteSpace(responseText)) return false;
+        var lower = responseText.ToLowerInvariant();
+        return lower.Contains("reasoning") ||
+               lower.Contains("channel") ||
+               lower.Contains("thinking") ||
+               lower.Contains("stream_options");
     }
 
     private static string BuildAgentFeedbackForHistory(List<string> feedbackItems)
     {
-        const int maxItems = 16;
-        const int maxCharsPerItem = 3500;
-        const int maxTotalChars = 9000;
+        if (feedbackItems == null || feedbackItems.Count == 0)
+            return "(no feedback)";
 
         var sb = new StringBuilder();
-        sb.AppendLine("System Execution Feedback:");
-
+        sb.AppendLine("[Execution feedback for this loop]");
+        int itemCount = 0;
         int totalChars = 0;
-        int count = 0;
-        foreach (var raw in feedbackItems)
+
+        foreach (var item in feedbackItems)
         {
-            if (count >= maxItems)
-                break;
-
-            string item = CompactFeedbackItem(raw ?? "");
-            if (item.Length > maxCharsPerItem)
-                item = item.Substring(0, maxCharsPerItem) + "\n...(truncated)";
-
-            if (totalChars + item.Length > maxTotalChars)
-                break;
-
-            sb.AppendLine($"- {item}");
-            totalChars += item.Length;
-            count++;
-        }
-
-        if (feedbackItems.Count > count)
-            sb.AppendLine($"- ...(truncated {feedbackItems.Count - count} more feedback item(s))");
-
-        return sb.ToString();
-    }
-
-    private static string CompactFeedbackItem(string item)
-    {
-        if (string.IsNullOrWhiteSpace(item))
-            return item;
-
-        if (!item.StartsWith("[list_dir ", StringComparison.OrdinalIgnoreCase))
-            return item;
-
-        var lines = item.Replace("\r\n", "\n").Split('\n');
-        var sb = new StringBuilder();
-        foreach (string rawLine in lines)
-        {
-            string line = rawLine.TrimEnd('\r');
-            if (line.StartsWith("[FILE] ", StringComparison.Ordinal))
+            if (itemCount >= 10)
             {
-                int metaStart = line.IndexOf(" (", StringComparison.Ordinal);
-                if (metaStart > 0)
-                    line = line.Substring(0, metaStart);
+                sb.AppendLine($"...({feedbackItems.Count - itemCount} more feedback item(s) not shown)");
+                break;
             }
-            sb.AppendLine(line);
+
+            string compact = CompactFeedbackItem(item);
+            if (string.IsNullOrWhiteSpace(compact)) continue;
+
+            if (totalChars + compact.Length > 6000)
+            {
+                sb.AppendLine("...(feedback truncated)");
+                break;
+            }
+
+            sb.AppendLine(compact);
+            sb.AppendLine();
+            totalChars += compact.Length;
+            itemCount++;
         }
 
         return sb.ToString().TrimEnd();
     }
 
-    private static bool IsReadOnlyAgentCommand(string? cmd)
+    private static string CompactFeedbackItem(string item)
     {
-        if (string.IsNullOrWhiteSpace(cmd))
-            return false;
+        if (string.IsNullOrWhiteSpace(item)) return "";
 
-        return cmd.Equals("list_dir", StringComparison.OrdinalIgnoreCase) ||
-               cmd.Equals("search", StringComparison.OrdinalIgnoreCase) ||
-               cmd.Equals("search_tags", StringComparison.OrdinalIgnoreCase);
-    }
+        string trimmed = item.Trim();
 
-    private static bool IsLikelyChannelError(string? responseText)
-    {
-        if (string.IsNullOrWhiteSpace(responseText))
-            return false;
-
-        return responseText.IndexOf("Channel Error", StringComparison.OrdinalIgnoreCase) >= 0 ||
-               responseText.IndexOf("channel_error", StringComparison.OrdinalIgnoreCase) >= 0 ||
-               responseText.IndexOf("invalid_request", StringComparison.OrdinalIgnoreCase) >= 0;
-    }
-
-    private static string BuildWriteCommandSignature(List<LlmCommand> commands)
-    {
-        var parts = commands
-            .Where(c => !IsReadOnlyAgentCommand(c.Cmd))
-            .Select(c =>
-            {
-                string files = c.Files == null ? "" : string.Join(",", c.Files.Select(f => f?.Trim().ToLowerInvariant()).Where(f => !string.IsNullOrWhiteSpace(f)));
-                string tags = c.Tags == null ? "" : string.Join(",", c.Tags.Select(t => t?.Trim().ToLowerInvariant()).Where(t => !string.IsNullOrWhiteSpace(t)));
-                return string.Join("|", new[]
-                {
-                    (c.Cmd ?? "").Trim().ToLowerInvariant(),
-                    (c.Path ?? "").Trim().ToLowerInvariant(),
-                    (c.Root ?? "").Trim().ToLowerInvariant(),
-                    (c.To ?? "").Trim().ToLowerInvariant(),
-                    (c.Pattern ?? "").Trim().ToLowerInvariant(),
-                    (c.File ?? "").Trim().ToLowerInvariant(),
-                    (c.NewName ?? "").Trim().ToLowerInvariant(),
-                    (c.Name ?? "").Trim().ToLowerInvariant(),
-                    files,
-                    tags
-                });
-            })
-            .OrderBy(x => x, StringComparer.Ordinal);
-
-        return string.Join(";", parts);
-    }
-
-    private static string BuildReadOnlyCommandSignature(List<LlmCommand> commands)
-    {
-        var parts = commands
-            .Where(c => IsReadOnlyAgentCommand(c.Cmd))
-            .Select(c =>
-            {
-                string tags = c.Tags == null
-                    ? ""
-                    : string.Join(",", c.Tags.Select(t => t?.Trim().ToLowerInvariant()).Where(t => !string.IsNullOrWhiteSpace(t)));
-
-                return string.Join("|", new[]
-                {
-                    (c.Cmd ?? "").Trim().ToLowerInvariant(),
-                    (c.Path ?? "").Trim().ToLowerInvariant(),
-                    (c.Root ?? "").Trim().ToLowerInvariant(),
-                    (c.Pattern ?? "").Trim().ToLowerInvariant(),
-                    c.IncludeMetadata ? "1" : "0",
-                    tags
-                });
-            })
-            .OrderBy(x => x, StringComparer.Ordinal);
-
-        return string.Join(";", parts);
-    }
-
-    private static List<LlmCommand> ApplyAgentPerLoopCommandPolicy(
-        List<LlmCommand> commands,
-        out string policyNote,
-        out bool suppressedAllByPolicy)
-    {
-        policyNote = "";
-        suppressedAllByPolicy = false;
-        var safeCommands = commands ?? new List<LlmCommand>();
-        if (safeCommands.Count == 0)
-            return safeCommands;
-
-        var selected = new List<LlmCommand>();
-        int skipped = 0;
-        bool otherWriteKept = false;
-
-        foreach (var cmd in safeCommands)
+        // For read results, keep the whole thing (cap at 3000 chars).
+        if (trimmed.StartsWith("[read", StringComparison.OrdinalIgnoreCase))
         {
-            string name = (cmd.Cmd ?? "").Trim().ToLowerInvariant();
-
-            if (IsReadOnlyAgentCommand(name))
-            {
-                selected.Add(cmd);
-                continue;
-            }
-
-            if (name == "create_folder")
-            {
-                selected.Add(cmd);
-                continue;
-            }
-
-            if (name == "move")
-            {
-                selected.Add(cmd);
-                continue;
-            }
-
-            if (!otherWriteKept)
-            {
-                selected.Add(cmd);
-                otherWriteKept = true;
-            }
-            else
-            {
-                skipped++;
-            }
+            return trimmed.Length > 3000 ? trimmed.Substring(0, 3000) + "...(truncated)" : trimmed;
         }
 
-        if (skipped > 0)
+        // For list_dir / search / search_tags dumps: keep the header AND the
+        // actual entries (bounded) plus the summary line — the model needs to
+        // see WHAT it listed, not just the total count.
+        if (trimmed.StartsWith("[list_dir", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("[search", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("[summary]", StringComparison.OrdinalIgnoreCase))
         {
-            if (selected.Count == 0)
+            var lines = trimmed.Split('\n');
+            string? summaryLine = null;
+            var entryLines = new List<string>();
+
+            foreach (var line in lines)
             {
-                suppressedAllByPolicy = true;
-                policyNote = $"Suppressed all operations (enforcing incremental workflow policy).";
+                var t = line.Trim();
+                if (t.StartsWith("[summary]", StringComparison.OrdinalIgnoreCase))
+                {
+                    summaryLine = t;
+                    continue;
+                }
+                entryLines.Add(line);
             }
-            else
+
+            var sb = new StringBuilder();
+            const int maxEntries = 40;
+            int shown = 0;
+            foreach (var line in entryLines)
             {
-                policyNote = $"Allowed read-only, create_folder, and up to one write block. Skipped {skipped} subsequent operation(s).";
+                if (shown >= maxEntries)
+                {
+                    sb.AppendLine($"...({entryLines.Count - shown} more line(s) not shown)");
+                    break;
+                }
+                sb.AppendLine(line);
+                shown++;
             }
+            if (!string.IsNullOrWhiteSpace(summaryLine))
+                sb.AppendLine(summaryLine);
+
+            var result = sb.ToString().TrimEnd();
+            return result.Length > 2500 ? result.Substring(0, 2500) + "...(truncated)" : result;
         }
 
-        return selected;
+        return trimmed.Length > 800 ? trimmed.Substring(0, 800) + "..." : trimmed;
     }
-
-    private static async Task<LlmAgentResponse?> TryRepairAgentResponseAsync(
+    private async Task<LlmAgentResponse?> TryRepairAgentResponseAsync(
         string requestUrl,
         string model,
-        string rawAssistantContent,
+        string rawResponseText,
         bool taggingEnabled,
         bool searchEnabled,
         CancellationToken cancellationToken)
     {
         try
         {
-            string repairPrompt =
-                "Rewrite the assistant message as valid JSON that matches the required schema. " +
-                "Preserve the original intent. Return JSON only. If unsure, keep commands empty and is_done false.";
-
+            // A short repair prompt with the model's own malformed output as evidence.
             var repairMessages = new List<object>
             {
-                new { role = "system", content = repairPrompt },
-                new { role = "user", content = rawAssistantContent }
+                new { role = "system", content = "You repair malformed agent JSON. Reply with ONLY valid JSON: {\"thought\": \"...\", \"message\": \"...\", \"commands\": [...]}. Use the user's original intent and the malformed output below." },
+                new { role = "user", content = $"Malformed output:\n{rawResponseText}" }
             };
 
-            var requestData = new
+            var repairData = new
             {
                 model = model,
                 messages = repairMessages,
                 response_format = LlmPromptBuilder.GetAgenticJsonSchema(taggingEnabled, searchEnabled),
                 stream = false
             };
+            string repairJson = JsonSerializer.Serialize(repairData, new JsonSerializerOptions { WriteIndented = true });
 
-            string json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var content = new StringContent(repairJson, Encoding.UTF8, "application/json");
             var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, cancellationToken);
             string responseString = await response.Content.ReadAsStringAsync(cancellationToken);
+
             if (!response.IsSuccessStatusCode)
+            {
+                LlmDebugLogger.LogError($"Agent repair API failed: {response.StatusCode} - {responseString}");
                 return null;
+            }
 
-            string repairedContent = LlmModelManager.ExtractAssistantContent(responseString);
-            if (string.IsNullOrWhiteSpace(repairedContent))
-                repairedContent = responseString;
+            string contentStr = LlmModelManager.ExtractAssistantContent(responseString);
+            if (string.IsNullOrWhiteSpace(contentStr))
+                contentStr = responseString;
 
-            return LlmParsers.ParseAgenticResponse(repairedContent);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
+            return LlmParsers.ParseAgenticResponse(contentStr);
         }
         catch (Exception ex)
         {
-            LlmDebugLogger.LogError($"Agent response repair failed: {ex.Message}");
+            LlmDebugLogger.LogError($"Agent repair exception: {ex.Message}");
             return null;
+        }
+    }
+
+    private const int maxDigestEntries = 12;
+
+    /// <summary>
+    /// One entry of the append-only conversation. Context refresh messages are marked
+    /// so history trimming can skip them and keep assistant/feedback pairs aligned.
+    /// </summary>
+    private sealed class ConvEntry
+    {
+        public string Role { get; }
+        public object Message { get; }
+        public bool IsContext { get; }
+
+        public ConvEntry(string role, object message, bool isContext = false)
+        {
+            Role = role;
+            Message = message;
+            IsContext = isContext;
         }
     }
 }
