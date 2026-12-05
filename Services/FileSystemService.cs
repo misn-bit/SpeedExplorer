@@ -804,7 +804,7 @@ public class FileSystemService
                 return result.ResultingPaths;
 
             if (sourcePaths.Length > 0 && result.ResultingPaths.Count != sourcePaths.Length)
-                throw new IOException("The copy operation did not complete successfully.");
+                throw new IOException($"The copy operation did not complete successfully (shell error {result.ErrorCode}).");
             return result.ResultingPaths;
         }, IntPtr.Zero);
     }
@@ -818,7 +818,7 @@ public class FileSystemService
                 return result.ResultingPaths;
 
             if (sourcePaths.Length > 0 && result.ResultingPaths.Count != sourcePaths.Length)
-                throw new IOException("The move operation did not complete successfully.");
+                throw new IOException($"The move operation did not complete successfully (shell error {result.ErrorCode}).");
             return result.ResultingPaths;
         }, IntPtr.Zero);
     }
@@ -832,7 +832,7 @@ public class FileSystemService
                 return true;
 
             if (!result.Succeeded)
-                throw new IOException("The delete operation did not complete successfully.");
+                throw new IOException($"The delete operation did not complete successfully (shell error {result.ErrorCode}).");
             return true;
         }, IntPtr.Zero);
     }
