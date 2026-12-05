@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -322,8 +323,8 @@ public partial class MainForm
             var data = Clipboard.GetDataObject();
             if (data != null && data.GetDataPresent(DataFormats.FileDrop))
             {
-                var rawPaths = data.GetData(DataFormats.FileDrop);
-                if (rawPaths is not string[] paths || paths.Length == 0)
+                string[] paths = GetClipboardFileDropPaths(data);
+                if (paths.Length == 0)
                     return;
 
                 // Detect same-folder operations to prevent "Same File" errors
@@ -420,11 +421,174 @@ public partial class MainForm
                 using var ms = new MemoryStream(dropEffect);
                 dataObject.SetData("Preferred DropEffect", ms);
 
+                // Full-fidelity copy of the source paths in a private format.
+                // The standard FileDrop/CF_HDROP clipboard serialization goes
+                // through an ANSI/MAX_PATH buffer and truncates paths longer
+                // than 260 characters, which breaks copy/paste of files with
+                // very long names. Paste() prefers this format when present.
+                string payload = string.Concat(paths.Select(p => p + "\0"));
+                dataObject.SetData(PrivateFileDropFormat, Encoding.Unicode.GetBytes(payload));
+
                 Clipboard.SetDataObject(dataObject, true);
             }
             catch (Exception ex)
             {
                 MessageBox.Show($"Clipboard error: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        // Private clipboard format carrying the exact source paths written by
+        // PerformClipboardOperation. External applications ignore it, and any
+        // subsequent clipboard write by another application replaces it.
+        private const string PrivateFileDropFormat = "SpeedExplorer.FileDropPaths";
+
+        private const uint CF_HDROP = 15;
+        private const int DROPFILES_FFLAGS_UNICODE = 0x1;
+
+        [DllImport("user32.dll")]
+        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+        [DllImport("user32.dll")]
+        private static extern bool CloseClipboard();
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetClipboardData(uint uFormat);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalLock(IntPtr hMem);
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalUnlock(IntPtr hMem);
+        [DllImport("kernel32.dll")]
+        private static extern int GlobalSize(IntPtr hMem);
+
+        /// <summary>
+        /// Resolves clipboard file paths with full fidelity. The standard
+        /// WinForms FileDrop conversion truncates paths to 260 chars (MAX_PATH)
+        /// and misreads Unicode CF_HDROP blocks, so long-path copies copied
+        /// from Explorer would otherwise fail. Order of preference:
+        /// 1. Private format written by this app (exact paths).
+        /// 2. Raw CF_HDROP parsed directly (honors DROPFILES_UNICODE, no MAX_PATH limit).
+        /// 3. WinForms FileDrop (last-resort fallback).
+        /// </summary>
+        private static string[] GetClipboardFileDropPaths(IDataObject data)
+        {
+            if (data.GetDataPresent(PrivateFileDropFormat))
+            {
+                string[]? decoded = TryDecodePrivateFileDrop(data.GetData(PrivateFileDropFormat));
+                if (decoded is { Length: > 0 })
+                    return decoded;
+            }
+
+            string[]? raw = ReadClipboardHdrop();
+            if (raw is { Length: > 0 })
+                return raw;
+
+            var wf = data.GetData(DataFormats.FileDrop);
+            return wf switch
+            {
+                string[] sa => sa,
+                string s => new[] { s },
+                _ => Array.Empty<string>()
+            };
+        }
+
+        private static string[]? TryDecodePrivateFileDrop(object? data)
+        {
+            string text = data switch
+            {
+                byte[] bytes => Encoding.Unicode.GetString(bytes),
+                string s => s,
+                Stream stream => ReadStreamAsUnicode(stream),
+                _ => ""
+            };
+
+            if (string.IsNullOrEmpty(text))
+                return null;
+
+            string[] paths = text.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            return paths.Length > 0 ? paths : null;
+        }
+
+        private static string ReadStreamAsUnicode(Stream stream)
+        {
+            if (stream is MemoryStream ms)
+                return Encoding.Unicode.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            return Encoding.Unicode.GetString(buffer.ToArray());
+        }
+
+        /// <summary>
+        /// Reads the raw CF_HDROP block from the system clipboard, honoring the
+        /// DROPFILES.fFlags Unicode bit and avoiding the MAX_PATH truncation
+        /// that the WinForms FileDrop conversion applies.
+        /// </summary>
+        private static string[]? ReadClipboardHdrop()
+        {
+            if (!OpenClipboard(IntPtr.Zero))
+                return null;
+            try
+            {
+                IntPtr hDrop = GetClipboardData(CF_HDROP);
+                if (hDrop == IntPtr.Zero)
+                    return null;
+
+                IntPtr pData = GlobalLock(hDrop);
+                if (pData == IntPtr.Zero)
+                    return null;
+
+                try
+                {
+                    int size = GlobalSize(hDrop);
+                    int pFiles = Marshal.ReadInt32(pData);       // offset of the file-name list
+                    int fFlags = Marshal.ReadInt32(IntPtr.Add(pData, 12)); // DROPFILES.fFlags
+
+                    if (pFiles <= 0 || pFiles >= size)
+                        return null;
+
+                    bool unicode = (fFlags & DROPFILES_FFLAGS_UNICODE) != 0;
+                    byte[] buffer = new byte[size];
+                    Marshal.Copy(pData, buffer, 0, size);
+
+                    var paths = new List<string>();
+                    int start = pFiles;
+                    int end = Math.Min(size, buffer.Length);
+
+                    if (unicode)
+                    {
+                        // Ensure the list starts on a 16-bit boundary.
+                        if ((start & 1) != 0) start++;
+                        for (int i = start; i + 1 < end; i += 2)
+                        {
+                            if (BitConverter.ToUInt16(buffer, i) == 0)
+                            {
+                                if (i > start)
+                                    paths.Add(Encoding.Unicode.GetString(buffer, start, i - start));
+                                start = i + 2;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = start; i < end; i++)
+                        {
+                            if (buffer[i] == 0)
+                            {
+                                if (i > start)
+                                    paths.Add(Encoding.Default.GetString(buffer, start, i - start));
+                                start = i + 1;
+                            }
+                        }
+                    }
+
+                    return paths.Count > 0 ? paths.ToArray() : null;
+                }
+                finally
+                {
+                    GlobalUnlock(hDrop);
+                }
+            }
+            finally
+            {
+                CloseClipboard();
             }
         }
 
