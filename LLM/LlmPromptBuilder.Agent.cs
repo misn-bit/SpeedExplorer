@@ -44,6 +44,8 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("- search/grep patterns match whole FILE NAMES (globs like *.zip, tool_probe*, *probe*). A pattern without '*' must match the name exactly - for partial matches wrap it: '*probe*'. Folder parts belong in 'root', not in the pattern.");
         sb.AppendLine("- Recursive search/grep skips noise dirs (.git, node_modules, __pycache__, .vs, .dotnet_cli, obj) by default; pass 'exclude' explicitly (e.g. \"bin,obj\") to override, or \"\" to disable.");
         sb.AppendLine("- If a write command is rejected or fails, the feedback says FAILED with the reason - it is never silent. Trust a 'Skipped'/'FAILED' note over your expectations.");
+        sb.AppendLine("- Reads in the same batch as writes run AFTER the writes, so a tag or file you just created is visible in the same batch's list/search results.");
+        sb.AppendLine("- A zero-match search that scanned nothing includes a root probe. If the zero surprises you (you know files exist), retry it once - a transient antivirus/Explorer lock can empty a single enumeration pass.");
         sb.AppendLine("- list_dir with metadata shows folders too: child count, total size of contents, and newest date at that level - use it to spot stale duplicates and answer 'what's the biggest thing here'.");
         sb.AppendLine("- {\"cmd\":\"create_folder\",\"path\":\"FolderName\"} : create a folder (absolute or relative).");
         sb.AppendLine("- {\"cmd\":\"move\",\"files\":[\"file1.txt\"],\"to\":\"./Destination\"} : move exact files (absolute or relative destination).");

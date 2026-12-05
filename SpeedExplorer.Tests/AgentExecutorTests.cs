@@ -677,6 +677,83 @@ public sealed class AgentExecutorTests : IDisposable
         Assert.Contains(known, text); // closest-known suggestion
     }
 
+    [Fact]
+    public void TagManager_failed_load_recovers_from_backup()
+    {
+        // One generation of backup (tags.json.prev) must survive a corrupt main store,
+        // so a bad load can't silently start fresh and overwrite everything on save.
+        string storePath = Path.Combine(_baseDir, "tags-recovery.json");
+        var f1 = Path.Combine(_baseDir, "f1.txt");
+        File.WriteAllText(f1, "x");
+
+        TagManager.ConfigureForTesting(storePath);
+        TagManager.Instance.AddTag(f1, "keepme");
+        TagManager.Instance.Flush();      // main store written with one tag
+        TagManager.Instance.AddTag(f1, "second");
+        TagManager.Instance.Flush();      // next save copies main -> .prev first
+        Assert.True(File.Exists(storePath + ".prev"), "Rolling backup should exist after a second save.");
+
+        File.WriteAllText(storePath, "{{{ not valid json");
+        TagManager.ConfigureForTesting(storePath); // load fails -> recover from .prev
+
+        var known = TagManager.Instance.GetAllKnownTags();
+        Assert.Contains("keepme", known);          // recovered from the backup generation
+        Assert.DoesNotContain("second", known);    // backup is one generation behind, as documented
+    }
+
+    [Fact]
+    public void TagManager_failed_load_quarantines_unreadable_file()
+    {
+        // With no backup available, an unreadable store file must be renamed aside
+        // (tags.json.load-failed-*) instead of being overwritten by the next save.
+        string storePath = Path.Combine(_baseDir, "tags-quarantine.json");
+        var f1 = Path.Combine(_baseDir, "f1.txt");
+        File.WriteAllText(f1, "x");
+
+        TagManager.ConfigureForTesting(storePath);
+        TagManager.Instance.AddTag(f1, "q1");
+        TagManager.Instance.Flush();
+
+        File.WriteAllText(storePath, "not json at all");
+        TagManager.ConfigureForTesting(storePath); // load fails, no .prev -> quarantine
+
+        Assert.DoesNotContain("q1", TagManager.Instance.GetAllKnownTags()); // fresh store
+        Assert.NotEmpty(Directory.GetFiles(_baseDir, "tags-quarantine.json.load-failed-*"));
+    }
+
+    [Fact]
+    public void Agentic_batch_reads_run_after_writes_in_same_batch()
+    {
+        // Tag + list_tags/search_tags in ONE batch: the reads must see the tag that
+        // the write phase of the same batch applied (previously reads ran first).
+        WriteFiles(("fresh.txt", "x"));
+        var executor = CreateExecutor();
+        var commands = new List<LlmCommand>
+        {
+            new LlmCommand { Cmd = "tag", Files = new List<string> { "fresh.txt" }, Tags = new List<string> { "batch-fresh" } },
+            new LlmCommand { Cmd = "list_tags" },
+            new LlmCommand { Cmd = "search_tags", Tags = new List<string> { "batch-fresh" } },
+        };
+
+        var (feedback, _) = executor.ExecuteAgenticCommands(commands);
+
+        Assert.Contains(feedback, f => f.Contains("batch-fresh (1 file(s))"));
+        Assert.Contains(feedback, f => f.Contains("fresh.txt") && f.Contains("batch-fresh"));
+    }
+
+    [Fact]
+    public void Search_zero_match_under_populated_root_gets_retry_hint()
+    {
+        WriteFiles(("a.txt", "x"), ("b.txt", "x"));
+
+        var (feedback, _) = Run(new LlmCommand { Cmd = "search", Root = "./", Pattern = "*.zzznonexistent" });
+
+        var text = Assert.Single(feedback);
+        Assert.Contains("no matches found", text);
+        Assert.Contains("root currently holds 2 entries", text);
+        Assert.Contains("retry once", text);
+    }
+
     // --- Search semantics ---
 
     [Fact]

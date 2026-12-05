@@ -26,10 +26,19 @@ internal static class AppStorage
 
     public static string WriteText(string fileName, string contents)
     {
-        string targetPath = GetPath(fileName);
+        return WriteTextToPath(GetPath(fileName), contents);
+    }
+
+    /// <summary>
+    /// Atomically writes to an explicit absolute path (temp file + move in the same
+    /// directory). Used by callers that own their storage path rather than resolving
+    /// it by file name, e.g. a tag store redirected for testing.
+    /// </summary>
+    public static string WriteTextToPath(string targetPath, string contents)
+    {
         string? directory = Path.GetDirectoryName(targetPath);
         if (string.IsNullOrWhiteSpace(directory))
-            throw new IOException($"Could not determine a storage directory for '{fileName}'.");
+            throw new IOException($"Could not determine a storage directory for '{targetPath}'.");
 
         Directory.CreateDirectory(directory);
         string temporaryPath = Path.Combine(

@@ -138,6 +138,7 @@ public class LlmExecutor
     {
         var feedback = new List<string>();
         var writeCommands = new List<LlmCommand>();
+        var readCommands = new List<LlmCommand>();
         var ops = new List<FileOperation>();
         _skipNotes.Clear();
         _failNotes.Clear();
@@ -149,22 +150,15 @@ public class LlmExecutor
                 switch (cmd.Cmd?.ToLowerInvariant())
                 {
                     case "list_dir":
-                        feedback.Add(ExecuteListDir(cmd));
-                        break;
                     case "search":
-                        feedback.Add(ExecuteSearch(cmd));
-                        break;
                     case "search_tags":
-                        feedback.Add(ExecuteSearchTags(cmd));
-                        break;
                     case "list_tags":
-                        feedback.Add(ExecuteListTags(cmd));
-                        break;
                     case "grep":
-                        feedback.Add(ExecuteGrep(cmd));
-                        break;
                     case "read":
-                        feedback.Add(ExecuteRead(cmd));
+                        // Read-only commands are DEFERRED until after the write phase below,
+                        // so a read in the same batch as a write sees the write's effect
+                        // (e.g. tag + list_tags in one batch reports the fresh tag).
+                        readCommands.Add(cmd);
                         break;
                     case "move":
                         if (string.IsNullOrWhiteSpace(cmd.To))
@@ -255,6 +249,40 @@ public class LlmExecutor
                     feedback.Add($"Processed {writeCommands.Count} file operation command(s), but no new changes were applied.");
                     feedback.Add("If files were already moved/renamed and request is satisfied, return an empty commands array and your final message.");
                 }
+            }
+        }
+
+        // Read-only phase: runs after the write phase so reads observe this batch's writes.
+        // Command order within the read phase is preserved.
+        foreach (var cmd in readCommands)
+        {
+            try
+            {
+                switch (cmd.Cmd?.ToLowerInvariant())
+                {
+                    case "list_dir":
+                        feedback.Add(ExecuteListDir(cmd));
+                        break;
+                    case "search":
+                        feedback.Add(ExecuteSearch(cmd));
+                        break;
+                    case "search_tags":
+                        feedback.Add(ExecuteSearchTags(cmd));
+                        break;
+                    case "list_tags":
+                        feedback.Add(ExecuteListTags(cmd));
+                        break;
+                    case "grep":
+                        feedback.Add(ExecuteGrep(cmd));
+                        break;
+                    case "read":
+                        feedback.Add(ExecuteRead(cmd));
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                feedback.Add($"[{cmd.Cmd}] Error: {ex.Message}");
             }
         }
 
@@ -554,7 +582,27 @@ public class LlmExecutor
             string coverage = inaccessibleDirs > 0
                 ? $"; NOTE: {inaccessibleDirs} directories were inaccessible (permissions) - results may be incomplete"
                 : "";
-            return $"[search {pattern} in {root}]: no matches found ({scanned} file(s) scanned{(filteredOut > 0 ? $", {filteredOut} filtered out" : "")}{coverage}.{patternWarning}";
+
+            // A zero-match result is the most dangerous answer a search can give:
+            // it looks like fact. When nothing at all was scanned, probe the root so
+            // the caller can tell "genuinely absent" from "one enumeration pass got
+            // transiently emptied" (antivirus scans, Explorer refreshes).
+            string? zeroHint = null;
+            if (scanned == 0)
+            {
+                try
+                {
+                    int rootEntries = Directory.EnumerateFileSystemEntries(root).Count();
+                    if (rootEntries > 0)
+                        zeroHint = $" Note: the root currently holds {rootEntries} entries and the pattern matched none of them; if that is surprising, retry once - a transient lock can empty a single enumeration pass.";
+                }
+                catch
+                {
+                    zeroHint = " Note: a follow-up probe of the root also failed - the directory may still be locked (e.g. antivirus); retry once.";
+                }
+            }
+
+            return $"[search {pattern} in {root}]: no matches found ({scanned} file(s) scanned{(filteredOut > 0 ? $", {filteredOut} filtered out" : "")}{coverage}{zeroHint}.{patternWarning}";
         }
 
         sb.AppendLine($"[search {pattern} in {root}] (results {offset + 1}-{end} of {total}; sorted by {(string.IsNullOrWhiteSpace(cmd.Sort) ? "name" : cmd.Sort)}):");

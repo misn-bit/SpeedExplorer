@@ -72,7 +72,10 @@ public class LlmAgentRunner
         LastAgentRunReport = null;
 
         // App-built snapshot injected at run start; refreshed after any write loop.
-        string snapshot = LlmPromptBuilder.BuildAgentSnapshot(currentDirectory);
+        // All disk-bound work below runs on a pool thread: this method is awaited from
+        // the UI thread with no ConfigureAwait, so synchronous directory walks and file
+        // reads here would otherwise block the message pump and freeze the whole window.
+        string snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory));
         bool snapshotDirty = false;
 
         // Bounded digest of older summaries dropped from the verbatim conversation.
@@ -111,7 +114,7 @@ public class LlmAgentRunner
             bool snapshotRefreshed = snapshotDirty;
             if (snapshotRefreshed)
             {
-                snapshot = LlmPromptBuilder.BuildAgentSnapshot(currentDirectory);
+                snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory));
                 snapshotDirty = false;
             }
 
@@ -156,14 +159,14 @@ public class LlmAgentRunner
             string responseString;
             try
             {
-                using var content = new StringContent(json, Encoding.UTF8, "application/json");
-                var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, cancellationToken);
-                responseString = await response.Content.ReadAsStringAsync(cancellationToken);
+                var (success, status, body) = await PostLlmRequestAsync(requestUrl, json, cancellationToken);
+                responseString = body;
+                LlmDebugLogger.LogResponse(responseString);
 
-                if (!response.IsSuccessStatusCode)
+                if (!success)
                 {
                     bool retried = false;
-                    if (response.StatusCode == HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
+                    if (status == HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
                     {
                         // Retry once as plain text for backends that reject structured output variants.
                         var textRequestData = new
@@ -174,10 +177,10 @@ public class LlmAgentRunner
                             stream = false
                         };
                         string textJson = JsonSerializer.Serialize(textRequestData, new JsonSerializerOptions { WriteIndented = true });
-                        using var textContent = new StringContent(textJson, Encoding.UTF8, "application/json");
-                        var textResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, textContent, cancellationToken);
-                        responseString = await textResponse.Content.ReadAsStringAsync(cancellationToken);
-                        if (textResponse.IsSuccessStatusCode)
+                        var (textSuccess, _, textBody) = await PostLlmRequestAsync(requestUrl, textJson, cancellationToken);
+                        responseString = textBody;
+                        LlmDebugLogger.LogResponse(responseString);
+                        if (textSuccess)
                         {
                             retried = true;
                         }
@@ -186,17 +189,19 @@ public class LlmAgentRunner
                             // Retry once without any response_format.
                             var noSchemaRequestData = new { model = model, messages = messages, stream = false };
                             string noSchemaJson = JsonSerializer.Serialize(noSchemaRequestData, new JsonSerializerOptions { WriteIndented = true });
-                            using var noSchemaContent = new StringContent(noSchemaJson, Encoding.UTF8, "application/json");
-                            var noSchemaResponse = await LlmModelManager.HttpClient.PostAsync(requestUrl, noSchemaContent, cancellationToken);
-                            responseString = await noSchemaResponse.Content.ReadAsStringAsync(cancellationToken);
-                            retried = noSchemaResponse.IsSuccessStatusCode;
+                            var (noSchemaSuccess, noSchemaStatus, noSchemaBody) = await PostLlmRequestAsync(requestUrl, noSchemaJson, cancellationToken);
+                            responseString = noSchemaBody;
+                            LlmDebugLogger.LogResponse(responseString);
+                            retried = noSchemaSuccess;
+                            if (!retried)
+                                status = noSchemaStatus;
                         }
                     }
 
                     if (!retried)
                     {
-                        stopReason = $"API failed: {response.StatusCode}";
-                        LlmDebugLogger.LogError($"Agent loop API failed: {response.StatusCode} - {responseString}");
+                        stopReason = $"API failed: {status}";
+                        LlmDebugLogger.LogError($"Agent loop API failed: {status} - {responseString}");
                         progress?.Report($"[Error] {stopReason}");
                         break;
                     }
@@ -262,7 +267,11 @@ public class LlmAgentRunner
             totalWriteCommands += commandsToExecute.Count - readOnlyCount;
 
             progress?.Report($"⚙️ Executing {commandsToExecute.Count} command(s)...");
-            var (feedbackList, ops) = executor.ExecuteAgenticCommands(commandsToExecute);
+            // Command execution is synchronous disk work (directory walks, grep reads,
+            // writes, tag persistence). Run it off the UI thread so a large tree or a
+            // slow scan stays a slow loop instead of a frozen window. The executor is
+            // per-run and only touched from this loop, so no extra locking is needed.
+            var (feedbackList, ops) = await Task.Run(() => executor.ExecuteAgenticCommands(commandsToExecute));
             allOps.AddRange(ops);
 
             bool anyWrite = commandsToExecute.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
@@ -600,13 +609,12 @@ public class LlmAgentRunner
             };
             string repairJson = JsonSerializer.Serialize(repairData, new JsonSerializerOptions { WriteIndented = true });
 
-            using var content = new StringContent(repairJson, Encoding.UTF8, "application/json");
-            var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, cancellationToken);
-            string responseString = await response.Content.ReadAsStringAsync(cancellationToken);
+            var (success, status, responseString) = await PostLlmRequestAsync(requestUrl, repairJson, cancellationToken);
+            LlmDebugLogger.LogResponse(responseString);
 
-            if (!response.IsSuccessStatusCode)
+            if (!success)
             {
-                LlmDebugLogger.LogError($"Agent repair API failed: {response.StatusCode} - {responseString}");
+                LlmDebugLogger.LogError($"Agent repair API failed: {status} - {responseString}");
                 return null;
             }
 
@@ -620,6 +628,36 @@ public class LlmAgentRunner
         {
             LlmDebugLogger.LogError($"Agent repair exception: {ex.Message}");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Per-request deadline for agent-loop HTTP calls. The shared HttpClient is
+    /// configured with an infinite timeout, so without this a stalled or dead backend
+    /// would hang the whole run forever with nothing to abort it.
+    /// </summary>
+    private const int AgentRequestTimeoutSeconds = 300;
+
+    /// <summary>
+    /// Posts one JSON body to the LLM backend with its own bounded timeout, linked to
+    /// the caller's cancellation token. A backend that stops answering surfaces as a
+    /// TimeoutException instead of an endless wait.
+    /// </summary>
+    private static async Task<(bool Success, HttpStatusCode Status, string Body)> PostLlmRequestAsync(
+        string requestUrl, string json, CancellationToken cancellationToken)
+    {
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(AgentRequestTimeoutSeconds));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        try
+        {
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await LlmModelManager.HttpClient.PostAsync(requestUrl, content, linked.Token);
+            string body = await response.Content.ReadAsStringAsync(linked.Token);
+            return (response.IsSuccessStatusCode, response.StatusCode, body);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"LLM request timed out after {AgentRequestTimeoutSeconds}s with no response from the backend.");
         }
     }
 

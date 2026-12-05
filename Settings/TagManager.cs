@@ -415,21 +415,65 @@ public class TagManager
 
     private void LoadTags()
     {
+        if (!File.Exists(_tagsFilePath))
+            return; // No store on disk yet - a fresh, empty one is the correct answer.
+
         try
         {
-            if (File.Exists(_tagsFilePath))
+            var json = File.ReadAllText(_tagsFilePath);
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, HashSet<string>>>(json);
+            if (loaded != null)
             {
-                var json = File.ReadAllText(_tagsFilePath);
+                _tags = new Dictionary<string, HashSet<string>>(loaded, StringComparer.OrdinalIgnoreCase);
+                return;
+            }
+        }
+        catch
+        {
+            // Fall through: the store file exists but would not load.
+        }
+
+        // The store file exists but failed to load. Starting fresh here used to be
+        // silent - and the next save would then OVERWRITE a file that was still on
+        // disk, turning one bad read into permanent data loss. Preserve the bytes:
+        // 1) try the rolling backup that SaveTagsNow keeps one generation aside;
+        // 2) otherwise quarantine the unreadable file so future saves can't bury it.
+        string? directory = Path.GetDirectoryName(_tagsFilePath);
+        string fileName = Path.GetFileName(_tagsFilePath);
+        if (string.IsNullOrEmpty(directory))
+            return;
+
+        string backupPath = Path.Combine(directory, fileName + ".prev");
+        if (File.Exists(backupPath))
+        {
+            try
+            {
+                var json = File.ReadAllText(backupPath);
                 var loaded = JsonSerializer.Deserialize<Dictionary<string, HashSet<string>>>(json);
                 if (loaded != null)
                 {
                     _tags = new Dictionary<string, HashSet<string>>(loaded, StringComparer.OrdinalIgnoreCase);
+                    System.Diagnostics.Debug.WriteLine(
+                        $"TagManager: main store failed to load; recovered {loaded.Count} entries from '{backupPath}'.");
+                    return;
                 }
             }
+            catch
+            {
+                // Backup is also unusable - quarantine the main file below.
+            }
         }
-        catch 
-        { 
-            // Ignore load errors, start fresh
+
+        try
+        {
+            string quarantined = Path.Combine(directory, $"{fileName}.load-failed-{DateTime.Now:yyyyMMdd-HHmmss}");
+            File.Move(_tagsFilePath, quarantined);
+            System.Diagnostics.Debug.WriteLine(
+                $"TagManager: store file failed to load; quarantined it as '{quarantined}' and starting fresh.");
+        }
+        catch
+        {
+            // Nothing more we can do; start fresh.
         }
     }
 
@@ -465,7 +509,22 @@ public class TagManager
                 // Pretty print for user readability since they might edit it manually
                 var options = new JsonSerializerOptions { WriteIndented = true };
                 string json = JsonSerializer.Serialize(_tags, options);
-                _tagsFilePath = AppStorage.WriteText("tags.json", json);
+
+                // Rolling one-generation backup: keep the current on-disk store aside
+                // before replacing it, so a corrupt overwrite can never be permanent.
+                try
+                {
+                    if (File.Exists(_tagsFilePath))
+                        File.Copy(_tagsFilePath, _tagsFilePath + ".prev", overwrite: true);
+                }
+                catch
+                {
+                    // Backup is best-effort; the save itself matters more.
+                }
+
+                // Write to THIS instance's path (not re-resolved by file name, which
+                // would silently redirect an instance whose store lives elsewhere).
+                AppStorage.WriteTextToPath(_tagsFilePath, json);
                 _isDirty = false;
             }
             catch

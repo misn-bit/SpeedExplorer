@@ -45,6 +45,7 @@ public class LlmChatPanel : Panel
     private readonly TextBox _inputBox;
     private Panel _inputBoxPanel;
     private readonly Button _sendButton;
+    private string _sendButtonDefaultText = "";
     private readonly Label _statusLabel;
     private readonly LlmService _llmService;
 
@@ -249,6 +250,7 @@ public class LlmChatPanel : Panel
         };
         _sendButton.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
         _sendButton.Click += SendButton_Click;
+        _sendButtonDefaultText = _sendButton.Text;
 
         _inputBox = new LlmInputTextBox
         {
@@ -552,6 +554,14 @@ public class LlmChatPanel : Panel
 
     private void SendButton_Click(object? sender, EventArgs e)
     {
+        // While a run is in flight the send button doubles as Stop, so a stalled run
+        // can always be aborted from the UI instead of waiting on the backend forever.
+        if (Volatile.Read(ref _sendInProgress) != 0)
+        {
+            _requestCts?.Cancel();
+            SetStatus("Cancelling...", Color.Orange);
+            return;
+        }
         SendPrompt();
     }
 
@@ -566,6 +576,7 @@ public class LlmChatPanel : Panel
 
         using var requestCts = new CancellationTokenSource();
         _requestCts = requestCts;
+        _sendButton.Text = "Stop";
 
         try
         {
@@ -589,6 +600,8 @@ public class LlmChatPanel : Panel
         }
         finally
         {
+            if (!IsDisposed)
+                _sendButton.Text = _sendButtonDefaultText;
             if (ReferenceEquals(_requestCts, requestCts))
                 _requestCts = null;
             Interlocked.Exchange(ref _sendInProgress, 0);
