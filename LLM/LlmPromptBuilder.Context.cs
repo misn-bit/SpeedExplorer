@@ -130,7 +130,11 @@ public static partial class LlmPromptBuilder
 
             int dirCount = entries.Count(e => (e.Attributes & FileAttributes.Directory) == FileAttributes.Directory);
             int fileCount = entries.Count - dirCount;
-            sb.AppendLine($"--- total: {dirCount} folder(s), {fileCount} file(s), showing {shown}");
+            int notShown = entries.Count - shown;
+            if (notShown > 0)
+                sb.AppendLine($"--- total: {dirCount} folder(s), {fileCount} file(s); showing {shown} of {entries.Count}. This snapshot is capped at {maxItems} entries - use list_dir with offset/limit for the full listing.");
+            else
+                sb.AppendLine($"--- total: {dirCount} folder(s), {fileCount} file(s), showing {shown}");
             return sb.ToString().TrimEnd();
         }
         catch (Exception ex)

@@ -319,12 +319,24 @@ public static class LlmParsers
                     NewName = cmd.TryGetProperty("newName", out var nn) ? nn.GetString() : null,
                     Content = cmd.TryGetProperty("content", out var c) ? c.GetString() : null,
                     IncludeMetadata = cmd.TryGetProperty("include_metadata", out var inc) && inc.ValueKind == JsonValueKind.True,
+                    Offset = ReadJsonInt(cmd, "offset"),
+                    Limit = ReadJsonInt(cmd, "limit"),
+                    Sort = cmd.TryGetProperty("sort", out var sort) ? sort.GetString() : null,
+                    MinSize = ReadJsonInt(cmd, "min_size"),
+                    MaxSize = ReadJsonInt(cmd, "max_size"),
+                    Ext = cmd.TryGetProperty("ext", out var ext) ? ext.GetString() : null,
+                    MaxDepth = ReadJsonInt(cmd, "max_depth"),
+                    Exclude = cmd.TryGetProperty("exclude", out var excl) ? excl.GetString() : null,
+                    Query = cmd.TryGetProperty("query", out var query) ? query.GetString() : null,
+                    IgnoreCase = ReadJsonBoolDefaultTrue(cmd, "ignore_case"),
+                    Context = cmd.TryGetProperty("context", out var ctx) && ctx.ValueKind == JsonValueKind.True,
                     Tags = cmd.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
                         ? tags.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
                         : null,
                     Files = cmd.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array
                         ? files.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
-                        : null
+                        : null,
+                    MatchMode = cmd.TryGetProperty("match_mode", out var mm) ? mm.GetString() : null
                 };
                 if (!string.IsNullOrWhiteSpace(llmCmd.Cmd))
                     result.Commands.Add(llmCmd);
@@ -455,6 +467,31 @@ public static class LlmParsers
         return result;
     }
 
+    private static int? ReadJsonInt(JsonElement obj, string key)
+    {
+        if (obj.TryGetProperty(key, out var value))
+        {
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number))
+                return number >= int.MinValue && number <= int.MaxValue ? (int)number : (number > 0 ? int.MaxValue : int.MinValue);
+            if (value.ValueKind == JsonValueKind.String &&
+                int.TryParse(value.GetString(), out int parsed))
+                return parsed;
+        }
+        return null;
+    }
+
+    private static bool ReadJsonBoolDefaultTrue(JsonElement obj, string key)
+    {
+        if (obj.TryGetProperty(key, out var value))
+            return value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => true
+            };
+        return true;
+    }
+
     public static float ReadJsonFloat(JsonElement obj, string key)
     {
         if (!obj.TryGetProperty(key, out var value))
@@ -541,7 +578,9 @@ public static class LlmParsers
         return cmd.Equals("list_dir", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("read", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("search", StringComparison.OrdinalIgnoreCase) ||
-               cmd.Equals("search_tags", StringComparison.OrdinalIgnoreCase);
+               cmd.Equals("search_tags", StringComparison.OrdinalIgnoreCase) ||
+               cmd.Equals("grep", StringComparison.OrdinalIgnoreCase) ||
+               cmd.Equals("list_tags", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ExtractTextContent(JsonElement obj, string propertyName)

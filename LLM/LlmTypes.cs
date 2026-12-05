@@ -108,6 +108,18 @@ public class LlmCommand
     public string? NewName { get; set; }    // New name for rename
     public string? Content { get; set; }    // Content for create_file
     public bool IncludeMetadata { get; set; } // For list_dir
+    public int? Offset { get; set; }        // Pagination cursor for list_dir/search/search_tags/read
+    public int? Limit { get; set; }         // Page size for list_dir/search/search_tags; char cap for read (max 12000)
+    public string? Sort { get; set; }       // For list_dir/search/search_tags: name|size|date|size_desc|date_desc
+    public int? MinSize { get; set; }       // For search/search_tags: minimum file size in bytes
+    public int? MaxSize { get; set; }       // For search/search_tags: maximum file size in bytes
+    public string? Ext { get; set; }        // For search: filter results by extension (e.g. ".txt" or "txt")
+    public string? Query { get; set; }      // For grep: literal case-insensitive substring to search file contents
+    public int? MaxDepth { get; set; }      // For search/grep: max folder depth below root (1 = files in root only)
+    public string? Exclude { get; set; }    // For search/grep: comma-separated directory names to skip (e.g. "bin,obj,.git")
+    public bool IgnoreCase { get; set; } = true; // For grep
+    public bool Context { get; set; }       // For grep: include one line of context around each match
     public List<string>? Tags { get; set; } // Tags for tag command
     public List<string>? Files { get; set; } // Files to move or tag
+    public string? MatchMode { get; set; } // For search_tags/list_tags: "all" (default, AND) or "any" (OR)
 }

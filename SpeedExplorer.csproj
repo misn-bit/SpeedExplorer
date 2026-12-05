@@ -23,6 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SpeedExplorer.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="LICENSE;README.md;ThirdPartyLicenses.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

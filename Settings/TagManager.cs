@@ -10,7 +10,25 @@ namespace SpeedExplorer;
 public class TagManager
 {
     private static TagManager? _instance;
-    public static TagManager Instance => _instance ??= new TagManager();
+    private static readonly object InstanceLock = new();
+
+    public static TagManager Instance
+    {
+        get { lock (InstanceLock) return _instance ??= new TagManager(); }
+    }
+
+    /// <summary>
+    /// Test seam: replaces the singleton with one backed by an isolated storage file.
+    /// Call before first access to Instance (e.g. from a test fixture constructor).
+    /// </summary>
+    internal static void ConfigureForTesting(string tagsFilePath)
+    {
+        lock (InstanceLock)
+        {
+            _instance?._saveTimer?.Dispose();
+            _instance = new TagManager(tagsFilePath);
+        }
+    }
 
     private Dictionary<string, HashSet<string>> _tags = new(StringComparer.OrdinalIgnoreCase);
     private string _tagsFilePath;
@@ -23,6 +41,12 @@ public class TagManager
     {
         // Store tags in the per-user application data folder.
         _tagsFilePath = AppStorage.GetPath("tags.json");
+        LoadTags();
+    }
+
+    private TagManager(string tagsFilePath)
+    {
+        _tagsFilePath = tagsFilePath;
         LoadTags();
     }
 
@@ -291,6 +315,36 @@ public class TagManager
         }
     }
 
+    /// <summary>
+    /// Returns (tag, countOfTaggedPaths) pairs for all tags whose name contains the query
+    /// (case-insensitive substring). Used by the agent's list_tags command.
+    /// </summary>
+    public List<(string Tag, int Count)> GetTagUsage(string tagQuery = "")
+    {
+        lock (_lock)
+        {
+            var lowerQuery = (tagQuery ?? "").Trim().ToLowerInvariant();
+            var usage = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var kvp in _tags)
+            {
+                foreach (var tag in kvp.Value)
+                {
+                    if (lowerQuery.Length > 0 && !tag.ToLowerInvariant().Contains(lowerQuery))
+                        continue;
+                    usage.TryGetValue(tag, out int count);
+                    usage[tag] = count + 1;
+                }
+            }
+
+            return usage
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => (kv.Key, kv.Value))
+                .ToList();
+        }
+    }
+
     public List<string> GetPathsWithTag(string rootPath, string tagQuery)
     {
         lock (_lock)
@@ -425,5 +479,119 @@ public class TagManager
     {
         if (string.IsNullOrEmpty(path) || path.StartsWith("::")) return path;
         return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// Enumerates all tagged paths whose file lives under <paramref name="rootPath"/>
+    /// (or any of <paramref name="ancestorRoots"/>), regardless of how the stored key was
+    /// normalized. Fixes lookups where the caller's root differs from the root used when
+    /// the tag was added (e.g. relative vs absolute base directory).
+    /// </summary>
+    public List<string> GetPathsWithTagUnderRoot(string rootPath, string tagQuery, params string[] ancestorRoots)
+    {
+        lock (_lock)
+        {
+            var results = new List<string>();
+            var lowerQuery = tagQuery.ToLowerInvariant();
+            var roots = BuildLookupRoots(rootPath, ancestorRoots);
+
+            foreach (var kvp in _tags)
+            {
+                if (!IsKeyUnderRoots(kvp.Key, roots)) continue;
+                if (kvp.Value.Any(t => t.ToLowerInvariant().Contains(lowerQuery)))
+                    results.Add(kvp.Key);
+            }
+            return results;
+        }
+    }
+
+    /// <summary>
+    /// Single-pass enumeration of every tagged path that lives under <paramref name="rootPath"/>
+    /// (or any ancestor root), regardless of how the stored key was normalized. Much cheaper
+    /// than calling GetPathsWithTagUnderRoot once per known tag when the caller wants "all
+    /// tagged files".
+    /// </summary>
+    public List<string> GetAllTaggedPathsUnderRoot(string rootPath, params string[] ancestorRoots)
+    {
+        lock (_lock)
+        {
+            var results = new List<string>();
+            var roots = BuildLookupRoots(rootPath, ancestorRoots);
+
+            foreach (var kvp in _tags)
+            {
+                if (kvp.Value.Count == 0) continue;
+                if (IsKeyUnderRoots(kvp.Key, roots))
+                    results.Add(kvp.Key);
+            }
+            return results;
+        }
+    }
+
+    /// <summary>
+    /// Builds the set of root paths (normalized + verbatim + ancestors) a lookup should accept.
+    /// An empty list means "global" (accept everything).
+    /// </summary>
+    private List<string> BuildLookupRoots(string rootPath, string[] ancestorRoots)
+    {
+        var roots = new List<string>();
+        if (rootPath == "::ThisPC")
+            return roots; // empty => global
+
+        var normalizedRoot = NormalizePath(rootPath);
+        roots.Add(normalizedRoot);
+        if (!string.IsNullOrEmpty(rootPath) &&
+            !string.Equals(rootPath, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            roots.Add(rootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        }
+        foreach (var ancestor in ancestorRoots)
+        {
+            if (string.IsNullOrWhiteSpace(ancestor)) continue;
+            var normalizedAncestor = NormalizePath(ancestor);
+            if (!roots.Any(r => r.Equals(normalizedAncestor, StringComparison.OrdinalIgnoreCase)))
+                roots.Add(normalizedAncestor);
+        }
+        return roots;
+    }
+
+    /// <summary>
+    /// True if the stored key resolves to a path under one of <paramref name="roots"/>.
+    /// An empty roots list means global (always true). Falls back to a disk-existence check
+    /// for keys stored under a differently-normalized ancestor root.
+    /// </summary>
+    private bool IsKeyUnderRoots(string key, List<string> roots)
+    {
+        if (roots.Count == 0) return true; // global
+
+        if (roots.Any(r =>
+            {
+                var rWithSlash = r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return key.StartsWith(rWithSlash, StringComparison.OrdinalIgnoreCase)
+                       || key.Equals(r, StringComparison.OrdinalIgnoreCase);
+            }))
+            return true;
+
+        // Fallback: the stored key may live under a differently-normalized ancestor root.
+        // Check that the tagged file still exists on disk under one of the requested roots.
+        if (File.Exists(key))
+        {
+            try
+            {
+                var full = Path.GetFullPath(key);
+                return roots.Any(r =>
+                {
+                    var rel = Path.GetRelativePath(r, full);
+                    return !Path.IsPathRooted(rel) &&
+                           rel != ".." &&
+                           !rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+                });
+            }
+            catch
+            {
+                // Ignore unresolvable keys.
+            }
+        }
+        return false;
     }
 }

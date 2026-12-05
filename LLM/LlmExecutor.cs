@@ -15,6 +15,12 @@ public class LlmExecutor
     private readonly IntPtr _ownerHandle;
     private readonly List<FileOperation> _operations = new();
 
+    /// <summary>Per-execute notes about skipped writes (e.g. name collisions), surfaced to the LLM.</summary>
+    private readonly List<string> _skipNotes = new();
+
+    /// <summary>Per-execute notes about FAILED writes (rejected or errored), surfaced to the LLM.</summary>
+    private readonly List<string> _failNotes = new();
+
     public LlmExecutor(string baseDirectory, IntPtr ownerHandle)
     {
         _baseDirectory = Path.GetFullPath(baseDirectory);
@@ -133,6 +139,8 @@ public class LlmExecutor
         var feedback = new List<string>();
         var writeCommands = new List<LlmCommand>();
         var ops = new List<FileOperation>();
+        _skipNotes.Clear();
+        _failNotes.Clear();
 
         foreach (var cmd in commands)
         {
@@ -148,6 +156,12 @@ public class LlmExecutor
                         break;
                     case "search_tags":
                         feedback.Add(ExecuteSearchTags(cmd));
+                        break;
+                    case "list_tags":
+                        feedback.Add(ExecuteListTags(cmd));
+                        break;
+                    case "grep":
+                        feedback.Add(ExecuteGrep(cmd));
                         break;
                     case "read":
                         feedback.Add(ExecuteRead(cmd));
@@ -197,6 +211,25 @@ public class LlmExecutor
             ops = ExecuteCommands(writeCommands).ToList(); // .ToList() creates a copy since ExecuteCommands returns a reference to _operations
             int foldersExistingAfter = createFolderTargets.Count(Directory.Exists);
             int createdFolders = Math.Max(0, foldersExistingAfter - foldersExistingBefore);
+
+            if (_skipNotes.Count > 0)
+            {
+                feedback.Add($"Skipped {_skipNotes.Count} write(s) without overwriting anything:");
+                foreach (var note in _skipNotes.Take(10))
+                    feedback.Add("  - " + note);
+                if (_skipNotes.Count > 10)
+                    feedback.Add($"  ...and {_skipNotes.Count - 10} more.");
+            }
+
+            if (_failNotes.Count > 0)
+            {
+                feedback.Add($"FAILED {_failNotes.Count} write(s) - nothing was written for these:");
+                foreach (var note in _failNotes.Take(10))
+                    feedback.Add("  - " + note);
+                if (_failNotes.Count > 10)
+                    feedback.Add($"  ...and {_failNotes.Count - 10} more.");
+                feedback.Add("Fix the reported problem and retry, or adjust the command; do NOT assume these writes landed.");
+            }
 
             if (ops.Count > 0)
             {
@@ -306,31 +339,148 @@ public class LlmExecutor
         return string.Join("; ", parts);
     }
 
+    private const int MaxListDirLimit = 500;
+    private const int DefaultListDirLimit = 100;
+    private const int MaxSearchLimit = 500;
+    private const int DefaultSearchLimit = 50;
+    private const int ReadMaxChars = 12000;
+
+    private static int NormalizeOffset(int? offset) => offset is > 0 ? offset.Value : 0;
+
+    private static int NormalizeLimit(int? limit, int fallback, int max)
+        => limit is > 0 ? Math.Min(limit.Value, max) : fallback;
+
+    /// <summary>
+    /// Formats one filesystem entry, appending size/date metadata when requested or when sorting by size/date.
+    /// </summary>
+    private static string FormatEntry(System.IO.FileSystemInfo item, bool withMetadata)
+    {
+        bool isDir = item is DirectoryInfo;
+        if (!withMetadata)
+            return isDir ? $"[DIR]  {item.Name}" : $"[FILE] {item.Name}";
+        if (item is FileInfo fi)
+            return $"[FILE] {item.Name} ({fi.Length} bytes, {fi.LastWriteTimeUtc:yyyy-MM-dd})";
+
+        var di = (DirectoryInfo)item;
+        int fileCount = 0, dirCount = 0;
+        long size = 0;
+        DateTime newest = DateTime.MinValue;
+        bool sizeKnown = true;
+        try
+        {
+            foreach (var child in di.EnumerateFileSystemInfos())
+            {
+                if (child is DirectoryInfo) { dirCount++; continue; }
+                fileCount++;
+                try
+                {
+                    var cfi = (FileInfo)child;
+                    size += cfi.Length;
+                    if (cfi.LastWriteTimeUtc > newest) newest = cfi.LastWriteTimeUtc;
+                }
+                catch { sizeKnown = false; }
+            }
+        }
+        catch { sizeKnown = false; }
+
+        string childSummary = dirCount > 0
+            ? $"{fileCount} files, {dirCount} subdirs"
+            : $"{fileCount} files";
+        string datePart = newest != DateTime.MinValue ? $", {newest:yyyy-MM-dd}" : "";
+        string sizePart = sizeKnown ? $"{size} bytes" : "size unknown";
+        return $"[DIR]  {di.Name} ({sizePart}{datePart}; {childSummary} at this level)";
+    }
+
+    private static IOrderedEnumerable<System.IO.FileSystemInfo> SortEntries(IEnumerable<System.IO.FileSystemInfo> items, string? sort)
+    {
+        switch ((sort ?? "").Trim().ToLowerInvariant())
+        {
+            case "size":
+                return items.OrderBy(e => e is FileInfo fi ? fi.Length : -1L)
+                            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase);
+            case "size_desc":
+                return items.OrderByDescending(e => e is FileInfo fi ? fi.Length : -1L)
+                            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase);
+            case "date":
+                return items.OrderBy(e => e is FileInfo fi2 ? fi2.LastWriteTimeUtc : DateTime.MinValue)
+                            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase);
+            case "date_desc":
+                return items.OrderByDescending(e => e is FileInfo fi3 ? fi3.LastWriteTimeUtc : DateTime.MinValue)
+                            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase);
+            default:
+                return items.OrderByDescending(e => e is DirectoryInfo)
+                            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
     private string ExecuteListDir(LlmCommand cmd)
     {
         string path = ResolvePath(cmd.Path);
         if (!IsWithinBaseDirectory(path))
             return $"[list_dir] Path is outside the current directory: {path}";
         if (!Directory.Exists(path)) return $"[list_dir] Path not found: {path}";
-        var items = new DirectoryInfo(path).GetFileSystemInfos("*", SearchOption.TopDirectoryOnly);
+
+        int offset = NormalizeOffset(cmd.Offset);
+        int limit = NormalizeLimit(cmd.Limit, DefaultListDirLimit, MaxListDirLimit);
+        bool withMetadata = cmd.IncludeMetadata || !string.IsNullOrWhiteSpace(cmd.Sort);
+
+        var all = SortEntries(new DirectoryInfo(path).EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly), cmd.Sort).ToList();
+        int total = all.Count;
+        var page = all.Skip(offset).Take(limit).ToList();
+        int end = offset + page.Count;
+        int remaining = total - end;
+
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"[list_dir {path}]:");
-        foreach(var item in items)
-        {
-            if (cmd.IncludeMetadata)
-            {
-                if (item is FileInfo fi)
-                    sb.AppendLine($"[FILE] {item.Name} ({fi.Length} bytes, {fi.LastWriteTimeUtc:yyyy-MM-dd})");
-                else
-                    sb.AppendLine($"[DIR]  {item.Name}");
-            }
-            else
-            {
-                sb.AppendLine($"{(item is DirectoryInfo ? "[DIR]" : "[FILE]")} {item.Name}");
-            }
-        }
-        sb.AppendLine($"[summary] total_items={items.Length}");
+        if (page.Count == 0 && total == 0)
+            return $"[list_dir {path}]: empty directory";
+
+        sb.AppendLine($"[list_dir {path}] (items {Math.Min(offset + 1, total)}-{end} of {total}, sorted by {(string.IsNullOrWhiteSpace(cmd.Sort) ? "name" : cmd.Sort)}):");
+        foreach (var item in page)
+            sb.AppendLine(FormatEntry(item, withMetadata));
+
+        if (remaining > 0)
+            sb.AppendLine($"...({remaining} more items not shown. Next page: {{\"cmd\":\"list_dir\",\"path\":\"{cmd.Path ?? "./"}\",\"offset\":{end},\"limit\":{limit}}})");
+        else if (offset > 0)
+            sb.AppendLine($"[summary] showing last page (offset={offset}, {page.Count} item(s)); {total} total.");
+        else if (total <= limit)
+            sb.AppendLine($"[summary] total_items={total} (all shown)");
+        else
+            sb.AppendLine($"[summary] total_items={total} (showing page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxListDirLimit} or use 'offset')");
+
         return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Applies shared search filters (ext, min_size, max_size) to a lazy path enumeration.
+    /// Returns the filtered list plus counters for skipped entries and inaccessible directories.
+    /// </summary>
+    private static (List<string> matches, int scanned, int filteredOut, int skippedDirs) ApplySearchFilters(
+        IEnumerable<string> paths, string? ext, long? minSize, long? maxSize, string baseDirectory)
+    {
+        ext = string.IsNullOrWhiteSpace(ext) ? null : ext.Trim().TrimStart('.').ToLowerInvariant();
+        var matches = new List<string>();
+        int scanned = 0, filteredOut = 0, skippedDirs = 0;
+
+        foreach (var p in paths)
+        {
+            scanned++;
+            if (ext != null)
+            {
+                string fileExt = Path.GetExtension(p).TrimStart('.').ToLowerInvariant();
+                if (!string.Equals(fileExt, ext, StringComparison.Ordinal)) { filteredOut++; continue; }
+            }
+            if (minSize.HasValue || maxSize.HasValue)
+            {
+                long len;
+                try { len = new FileInfo(p).Length; }
+                catch { filteredOut++; continue; }
+                if (minSize.HasValue && len < minSize.Value) { filteredOut++; continue; }
+                if (maxSize.HasValue && len > maxSize.Value) { filteredOut++; continue; }
+            }
+            matches.Add(Path.GetRelativePath(baseDirectory, p));
+        }
+
+        return (matches, scanned, filteredOut, skippedDirs);
     }
 
     private string ExecuteSearch(LlmCommand cmd)
@@ -344,48 +494,412 @@ public class LlmExecutor
         if (pattern == "..." || pattern == "?" || pattern == "??" || pattern == ".." || pattern == ".")
             return "[search] Invalid placeholder pattern. Use real glob patterns like *.jpeg or *.jpg.";
 
-        var matches = Directory.GetFiles(root, pattern, SearchOption.AllDirectories).Take(50).ToList();
+        int offset = NormalizeOffset(cmd.Offset);
+        int limit = NormalizeLimit(cmd.Limit, DefaultSearchLimit, MaxSearchLimit);
+        long? minSize = cmd.MinSize is >= 0 ? cmd.MinSize : null;
+        long? maxSize = cmd.MaxSize is >= 0 ? cmd.MaxSize : null;
+        bool withMetadata = cmd.IncludeMetadata || minSize.HasValue || maxSize.HasValue ||
+                            !string.IsNullOrWhiteSpace(cmd.Sort);
+
+        int maxDepth = cmd.MaxDepth is > 0 ? cmd.MaxDepth.Value : int.MaxValue;
+        // Merge explicit excludes with built-in noise directories so a flood of bin/obj
+        // duplicates can't bury real results. Set exclude="" to disable the defaults.
+        var excludeDirs = ParseExcludeDirs(cmd);
+        bool useDefaultExcludes = string.IsNullOrWhiteSpace(cmd.Exclude);
+        if (useDefaultExcludes)
+        {
+            foreach (var d in DefaultExcludeDirs)
+                if (!excludeDirs.Contains(d, StringComparer.OrdinalIgnoreCase))
+                    excludeDirs.Add(d);
+        }
+        bool anyExcluded = excludeDirs.Count > 0;
+
+        IEnumerable<string> enumPaths;
+        int inaccessibleDirs = 0;
+        try
+        {
+            if (maxDepth == 1 && !anyExcluded)
+            {
+                enumPaths = Directory.EnumerateFiles(root, pattern, SearchOption.TopDirectoryOnly);
+            }
+            else
+            {
+                var safe = EnumerateFilesSafe(root, pattern, excludeDirs, maxDepth);
+                enumPaths = safe.Paths;
+                inaccessibleDirs = safe.InaccessibleDirs;
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"[search] Error during enumeration: {ex.Message}";
+        }
+
+        var (matches, scanned, filteredOut, _) = ApplySearchFilters(enumPaths, cmd.Ext, minSize, maxSize, _baseDirectory);
+        matches = ApplySearchSort(matches, cmd.Sort);
+
+        // Disclose pattern semantics when nothing matched: .NET globs match the file NAME
+        // portion (a leading directory in the pattern still works, but is easy to get wrong).
+        string? patternWarning = null;
+        if (matches.Count == 0 && !pattern.Contains('*') && !pattern.Contains('?'))
+            patternWarning = $" Note: '{pattern}' matches files named exactly '{pattern}'; try '*{pattern}*' or '*{pattern}.*' for partial matches.";
+
+        int total = matches.Count;
+        var page = matches.Skip(offset).Take(limit).ToList();
+        int end = offset + page.Count;
+        int remaining = total - end;
+
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"[search {pattern} in {root}]:");
-        foreach(var m in matches) sb.AppendLine(Path.GetRelativePath(_baseDirectory, m));
-        if (matches.Count == 50) sb.AppendLine("...(truncated to 50 results)");
-        string res = sb.ToString().TrimEnd();
-        return res == $"[search {pattern} in {root}]:" ? $"[search {pattern}]: No matches found." : res;
+        if (total == 0)
+        {
+            string coverage = inaccessibleDirs > 0
+                ? $"; NOTE: {inaccessibleDirs} directories were inaccessible (permissions) - results may be incomplete"
+                : "";
+            return $"[search {pattern} in {root}]: no matches found ({scanned} file(s) scanned{(filteredOut > 0 ? $", {filteredOut} filtered out" : "")}{coverage}.{patternWarning}";
+        }
+
+        sb.AppendLine($"[search {pattern} in {root}] (results {offset + 1}-{end} of {total}; sorted by {(string.IsNullOrWhiteSpace(cmd.Sort) ? "name" : cmd.Sort)}):");
+        if (withMetadata)
+        {
+            foreach (var rel in page)
+            {
+                try
+                {
+                    var fi = new FileInfo(Path.Combine(_baseDirectory, rel));
+                    sb.AppendLine($"{rel} ({fi.Length} bytes, {fi.LastWriteTimeUtc:yyyy-MM-dd})");
+                }
+                catch
+                {
+                    sb.AppendLine(rel);
+                }
+            }
+        }
+        else
+        {
+            foreach (var rel in page) sb.AppendLine(rel);
+        }
+
+        if (remaining > 0)
+            sb.AppendLine($"...({remaining} more results not shown. Next page: {{\"cmd\":\"search\",\"root\":\"{cmd.Root ?? "./"}\",\"pattern\":\"{pattern}\",\"offset\":{end},\"limit\":{limit}}})");
+        else if (offset > 0)
+            sb.AppendLine($"[summary] showing last page (offset={offset}, {page.Count} result(s)); {total} total.");
+        else if (total <= limit)
+            sb.AppendLine($"[summary] total_matches={total} (all shown)");
+        else
+            sb.AppendLine($"[summary] total_matches={total} (showing page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxSearchLimit} or use 'offset')");
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>Built-in noise directories skipped by recursive search unless 'exclude' is set explicitly.</summary>
+    private static readonly string[] DefaultExcludeDirs =
+    {
+        ".git", "node_modules", "__pycache__", ".vs", ".dotnet_cli", "obj"
+    };
+
+    private sealed record SafeEnumeration(List<string> Paths, int InaccessibleDirs);
+
+    /// <summary>
+    /// Recursive file enumeration that skips inaccessible directories instead of throwing
+    /// (Directory.EnumerateFiles with AllDirectories aborts the WHOLE walk on one bad dir).
+    /// </summary>
+    private static SafeEnumeration EnumerateFilesSafe(string root, string pattern, List<string> excludeDirs, int maxDepth)
+    {
+        var results = new List<string>();
+        int inaccessibleDirs = 0;
+        var stack = new Stack<(string Dir, int Depth)>();
+        stack.Push((root, 0));
+
+        while (stack.Count > 0)
+        {
+            var (dir, depth) = stack.Pop();
+            try
+            {
+                results.AddRange(Directory.EnumerateFiles(dir, pattern, SearchOption.TopDirectoryOnly));
+            }
+            catch
+            {
+                inaccessibleDirs++;
+                continue;
+            }
+
+            // 'depth' is the folder level below root (root=0). PathDepth counts a root-level
+            // file as depth 1, so descend only while the child folder stays within maxDepth.
+            if (depth + 2 > maxDepth) continue;
+
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dir).ToList();
+            }
+            catch
+            {
+                inaccessibleDirs++;
+                continue;
+            }
+
+            foreach (var sub in subDirs)
+            {
+                string name = Path.GetFileName(sub);
+                if (excludeDirs.Any(e => string.Equals(e, name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                stack.Push((sub, depth + 1));
+            }
+        }
+
+        return new SafeEnumeration(results, inaccessibleDirs);
+    }
+
+    /// <summary>Parses the comma-separated 'exclude' field into directory names to skip.</summary>
+    private static List<string> ParseExcludeDirs(LlmCommand cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd.Exclude))
+            return new List<string>();
+        return cmd.Exclude.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(e => e.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .Where(e => e.Length > 0)
+            .ToList();
+    }
+
+    private static bool IsExcludedPath(string fullPath, string root, List<string> excludeDirs)
+    {
+        if (excludeDirs.Count == 0) return false;
+        var rel = Path.GetRelativePath(root, fullPath);
+        var parts = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        // Skip the last part (the file name); only directory segments matter.
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            if (excludeDirs.Any(e => string.Equals(e, parts[i], StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    private static int PathDepth(string fullPath, string root)
+    {
+        var rel = Path.GetRelativePath(root, fullPath);
+        return rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries).Length;
+    }
+
+    private static List<string> ApplySearchSort(List<string> matches, string? sort)
+    {
+        var key = (sort ?? "").Trim().ToLowerInvariant();
+        if (key is "size" or "size_desc" or "date" or "date_desc")
+        {
+            try
+            {
+                switch (key)
+                {
+                    case "size":
+                        return matches.OrderBy(p => new FileInfo(p).Length)
+                                      .ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                    case "size_desc":
+                        return matches.OrderByDescending(p => new FileInfo(p).Length)
+                                      .ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                    case "date":
+                        return matches.OrderBy(p => new FileInfo(p).LastWriteTimeUtc)
+                                      .ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                    case "date_desc":
+                        return matches.OrderByDescending(p => new FileInfo(p).LastWriteTimeUtc)
+                                      .ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+                }
+            }
+            catch
+            {
+                // Fall through to name order if metadata became unavailable mid-sort.
+            }
+        }
+        return matches
+            .OrderByDescending(p => Path.GetDirectoryName(p))
+            .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private string ExecuteSearchTags(LlmCommand cmd)
     {
-        if (cmd.Tags == null || !cmd.Tags.Any()) return "[search_tags] No tags specified";
-
-        var tagFilters = cmd.Tags
+        var tagFilters = (cmd.Tags ?? new List<string>())
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .Select(t => t.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (!tagFilters.Any()) return "[search_tags] No valid tags specified";
+
+        // No tags given: list every file under the base directory that has ANY tag.
+        if (tagFilters.Count == 0)
+            return SearchTagsCore(new List<string>(), "any", cmd, wildcardAll: true);
+
+        // Wildcard tag: same as above but expressed through a tag filter.
+        if (tagFilters.Any(t => t == "*"))
+            return SearchTagsCore(new List<string>(), "any", cmd, wildcardAll: true);
+
+        bool anyMode = string.Equals(cmd.MatchMode, "any", StringComparison.OrdinalIgnoreCase);
+        return SearchTagsCore(tagFilters, anyMode ? "any" : "all", cmd, wildcardAll: false);
+    }
+
+    private string SearchTagsCore(List<string> tagFilters, string mode, LlmCommand cmd, bool wildcardAll)
+    {
+        // Use the multi-root variant so tags added under a differently-normalized
+        // base path (e.g. short vs long Windows path) are still found.
+        var ancestorRoots = GetAncestorRoots(_baseDirectory);
 
         IEnumerable<string>? matchSet = null;
-        foreach (var tag in tagFilters)
+        if (wildcardAll)
         {
-            var tagMatches = TagManager.Instance.GetPathsWithTag(_baseDirectory, tag);
-            matchSet = matchSet == null
-                ? tagMatches
-                : matchSet.Intersect(tagMatches, StringComparer.OrdinalIgnoreCase);
+            // Single pass over the store instead of one lookup per known tag
+            // (the latter is O(tags x store) disk stats and can take minutes).
+            matchSet = TagManager.Instance.GetAllTaggedPathsUnderRoot(_baseDirectory, ancestorRoots);
+        }
+        else
+        {
+            foreach (var tag in tagFilters)
+            {
+                var tagMatches = TagManager.Instance.GetPathsWithTagUnderRoot(_baseDirectory, tag, ancestorRoots);
+                matchSet = matchSet == null
+                    ? tagMatches
+                    : (mode == "any"
+                        ? matchSet.Union(tagMatches, StringComparer.OrdinalIgnoreCase)
+                        : matchSet.Intersect(tagMatches, StringComparer.OrdinalIgnoreCase));
+            }
         }
 
-        var results = (matchSet ?? Enumerable.Empty<string>()).Take(50).ToList();
+        int offset = NormalizeOffset(cmd.Offset);
+        int limit = NormalizeLimit(cmd.Limit, DefaultSearchLimit, MaxSearchLimit);
+
+        var allTagged = (matchSet ?? Enumerable.Empty<string>())
+            .Where(p => File.Exists(p))
+            .ToList();
+        var results = ApplySearchSort(allTagged, cmd.Sort);
+
+        int total = results.Count;
+        var page = results.Skip(offset).Take(limit).ToList();
+        int end = offset + page.Count;
+        int remaining = total - end;
+
         var sb = new System.Text.StringBuilder();
-        var searchStr = string.Join(",", tagFilters);
-        sb.AppendLine($"[search_tags {searchStr}]:");
-        foreach(var r in results) sb.AppendLine(Path.GetRelativePath(_baseDirectory, r));
-        if (results.Count == 50) sb.AppendLine("...(truncated to 50 results)");
-        string res = sb.ToString().TrimEnd();
-        return res == $"[search_tags {searchStr}]:" ? $"[search_tags]: No matches found." : res;
+        string searchStr = wildcardAll ? "*" : string.Join(",", tagFilters);
+        if (total == 0)
+        {
+            if (wildcardAll)
+            {
+                int knownTags = TagManager.Instance.GetTagUsage().Count;
+                return knownTags > 0
+                    ? $"[search_tags *]: no tagged files exist under {_baseDirectory}, but {knownTags} distinct tag(s) exist elsewhere in the store. Run list_tags to see them."
+                    : "[search_tags *]: no tags have been applied to any file yet. Use {\"cmd\":\"tag\",...} to add some.";
+            }
+
+            // Self-diagnose: the tag store may hold these tags on paths that don't match
+            // this root (different normalization). Report that instead of a bare "none".
+            var anyHits = new List<string>();
+            foreach (var tag in tagFilters)
+                anyHits.AddRange(TagManager.Instance.GetPathsWithTagUnderRoot("::ThisPC", tag));
+            int existingElsewhere = anyHits.Distinct(StringComparer.OrdinalIgnoreCase).Count(t => File.Exists(t));
+
+            // Also check: do the tags exist at all, and what are they close to?
+            var known = TagManager.Instance.GetTagUsage().Select(u => u.Tag).ToList();
+            string hint = "";
+            var missing = tagFilters.Where(t => !known.Any(k => k.Equals(t, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (missing.Count > 0)
+            {
+                var suggestions = missing
+                    .Select(m => known.Where(k => k.Contains(m, StringComparison.OrdinalIgnoreCase) || m.Contains(k, StringComparison.OrdinalIgnoreCase)).Take(3))
+                    .SelectMany(s => s.DefaultIfEmpty(""))
+                    .Where(s => s.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(5)
+                    .ToList();
+                hint = suggestions.Count > 0
+                    ? $" Unknown tag(s): {string.Join(",", missing)}. Closest known: {string.Join(", ", suggestions)}."
+                    : $" Unknown tag(s): {string.Join(",", missing)}. Run list_tags to see all known tags.";
+            }
+
+            return existingElsewhere > 0
+                ? $"[search_tags]: no matches under {_baseDirectory}, but {existingElsewhere} existing file(s) carry these tag(s) elsewhere (likely a path-normalization mismatch).{hint}"
+                : $"[search_tags]: no matches found.{hint}";
+        }
+
+        sb.AppendLine($"[search_tags {searchStr}{(mode == "any" && !wildcardAll ? " (match ANY)" : "")}] (results {offset + 1}-{end} of {total}):");
+        foreach (var r in page)
+        {
+            try
+            {
+                var fi = new FileInfo(r);
+                var tags = TagManager.Instance.GetTags(r);
+                string tagStr = tags.Count > 0 ? $" [{string.Join(", ", tags.OrderBy(t => t, StringComparer.OrdinalIgnoreCase))}]" : "";
+                sb.AppendLine($"{Path.GetRelativePath(_baseDirectory, r)} ({fi.Length} bytes, {fi.LastWriteTimeUtc:yyyy-MM-dd}){tagStr}");
+            }
+            catch
+            {
+                sb.AppendLine(Path.GetRelativePath(_baseDirectory, r));
+            }
+        }
+
+        string nextCmdTags = wildcardAll ? "[]" : System.Text.Json.JsonSerializer.Serialize(tagFilters);
+        if (remaining > 0)
+            sb.AppendLine($"...({remaining} more results not shown. Next page: {{\"cmd\":\"search_tags\",\"tags\":{nextCmdTags},\"offset\":{end},\"limit\":{limit}}})");
+        else if (offset > 0)
+            sb.AppendLine($"[summary] showing last page (offset={offset}, {page.Count} result(s)); {total} total.");
+        else
+            sb.AppendLine($"[summary] total_matches={total}{(total <= limit ? " (all shown)" : $" (page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxSearchLimit} or use 'offset')")}");
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Lists known tags (optionally filtered by a substring query) with usage counts.
+    /// </summary>
+    private string ExecuteListTags(LlmCommand cmd)
+    {
+        string query = (cmd.Query ?? "").Trim();
+        var usage = TagManager.Instance.GetTagUsage(query);
+
+        if (usage.Count == 0)
+        {
+            return string.IsNullOrEmpty(query)
+                ? "[list_tags]: no tags have been applied to any file yet."
+                : $"[list_tags {query}]: no tags matching '{query}' are known.";
+        }
+
+        int offset = NormalizeOffset(cmd.Offset);
+        int limit = NormalizeLimit(cmd.Limit, DefaultSearchLimit, MaxSearchLimit);
+        int total = usage.Count;
+        var page = usage.Skip(offset).Take(limit).ToList();
+        int end = offset + page.Count;
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"[list_tags{(string.IsNullOrEmpty(query) ? "" : $" filter='{query}'")}] (tags {offset + 1}-{end} of {total}):");
+        foreach (var (tag, count) in page)
+            sb.AppendLine($"{tag} ({count} file(s))");
+
+        string queryPart = string.IsNullOrEmpty(query) ? "" : $",\"query\":\"{query}\"";
+        if (end < total)
+            sb.AppendLine($"...({total - end} more tags. Next page: {{\"cmd\":\"list_tags\"{queryPart},\"offset\":{end},\"limit\":{limit}}})");
+        else
+            sb.AppendLine($"[summary] total_tags={total} (all shown)");
+
+        return sb.ToString().TrimEnd();
     }
 
     /// <summary>
     /// Reads a text file and returns a capped preview for the agent.
     /// </summary>
+    /// <summary>
+    /// Best-effort list of alternative normalizations of the base directory (e.g. the
+    /// verbatim path and its resolved full path) used as fallback tag-lookup roots.
+    /// </summary>
+    private string[] GetAncestorRoots(string fullPath)
+    {
+        var roots = new List<string> { fullPath };
+        var dir = Path.GetDirectoryName(fullPath);
+        while (!string.IsNullOrEmpty(dir))
+        {
+            roots.Add(dir);
+            var parent = Path.GetDirectoryName(dir);
+            if (string.IsNullOrEmpty(parent) ||
+                string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase))
+                break;
+            dir = parent;
+        }
+        return roots.Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray();
+    }
+
     private string ExecuteRead(LlmCommand cmd)
     {
         if (string.IsNullOrWhiteSpace(cmd.Path)) return "[read] Missing file path ('path').";
@@ -424,21 +938,172 @@ public class LlmExecutor
                 return $"[read {path}] Binary file, {fi.Length} bytes - contents not shown.";
             }
 
-            const int maxChars = 6000;
+            int offset = NormalizeOffset(cmd.Offset);
+            int limit = Math.Min(NormalizeLimit(cmd.Limit, 6000, ReadMaxChars), ReadMaxChars);
+
             string text = File.ReadAllText(path);
-            bool truncated = text.Length > maxChars;
-            if (truncated) text = text.Substring(0, maxChars);
+            if (offset >= text.Length)
+                return $"[read {path}] Offset {offset} is past end of file ({text.Length} chars). Nothing to show.";
+
+            int available = text.Length - offset;
+            bool truncated = available > limit;
+            string chunk = text.Substring(offset, truncated ? limit : available);
 
             var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"[read {path}] ({fi.Length} bytes):");
-            sb.Append(text);
-            if (truncated) sb.AppendLine($"...(truncated, showing first {maxChars} of {fi.Length} bytes)");
+            sb.AppendLine($"[read {path}] ({fi.Length} bytes, chars {offset + 1}-{offset + chunk.Length} of {text.Length}):");
+            sb.Append(chunk);
+            if (truncated)
+            {
+                int next = offset + chunk.Length;
+                sb.AppendLine($"\n...(truncated. Next page: {{\"cmd\":\"read\",\"path\":\"{cmd.Path}\",\"offset\":{next},\"limit\":{limit}}})");
+            }
+            else if (offset > 0)
+            {
+                sb.AppendLine($"\n[end of file]");
+            }
             return sb.ToString().TrimEnd();
         }
         catch (Exception ex)
         {
             return $"[read] Failed to read '{path}': {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// Searches text file contents for a literal (case-insensitive by default) substring,
+    /// returning file:line matches with optional one line of context. Read-only, capped.
+    /// </summary>
+    private string ExecuteGrep(LlmCommand cmd)
+    {
+        string root = ResolvePath(cmd.Root);
+        if (!IsWithinBaseDirectory(root))
+            return $"[grep] Root is outside the current directory: {root}";
+        if (!Directory.Exists(root)) return $"[grep] Root not found: {root}";
+        if (string.IsNullOrWhiteSpace(cmd.Query))
+            return "[grep] Missing 'query' (the literal text to search for).";
+
+        const int maxMatches = 100;
+        int offset = NormalizeOffset(cmd.Offset);
+        int limit = NormalizeLimit(cmd.Limit, 50, maxMatches);
+        long? minSize = cmd.MinSize is >= 0 ? cmd.MinSize : null;
+        long? maxSize = cmd.MaxSize is >= 0 ? cmd.MaxSize : null;
+        bool ignoreCase = cmd.IgnoreCase;
+        int maxDepth = cmd.MaxDepth is > 0 ? cmd.MaxDepth.Value : int.MaxValue;
+        var excludeDirs = ParseExcludeDirs(cmd);
+        if (string.IsNullOrWhiteSpace(cmd.Exclude))
+        {
+            foreach (var d in DefaultExcludeDirs)
+                if (!excludeDirs.Contains(d, StringComparer.OrdinalIgnoreCase))
+                    excludeDirs.Add(d);
+        }
+        var extFilter = string.IsNullOrWhiteSpace(cmd.Ext) ? null : cmd.Ext.Trim().TrimStart('.').ToLowerInvariant();
+
+        IEnumerable<string> paths;
+        try
+        {
+            var basePaths = EnumerateFilesSafe(root,
+                string.IsNullOrWhiteSpace(cmd.Pattern) ? "*" : cmd.Pattern.Trim(),
+                excludeDirs, maxDepth).Paths;
+
+            paths = basePaths;
+            if (extFilter != null)
+                paths = paths.Where(p => string.Equals(Path.GetExtension(p).TrimStart('.').ToLowerInvariant(), extFilter, StringComparison.Ordinal));
+        }
+        catch (Exception ex)
+        {
+            return $"[grep] Error during enumeration: {ex.Message}";
+        }
+
+        // Collected as (line, text) so the total count can be exact even when output is capped.
+        var matches = new List<(string Location, string Text)>();
+        int scanned = 0, skippedSize = 0;
+        bool stoppedEarly = false;
+
+        foreach (var file in paths)
+        {
+            if (stoppedEarly) break;
+
+            try
+            {
+                var fi = new FileInfo(file);
+                if (minSize.HasValue && fi.Length < minSize.Value) { skippedSize++; continue; }
+                if (maxSize.HasValue && fi.Length > maxSize.Value) { skippedSize++; continue; }
+                if (fi.Length > 5 * 1024 * 1024) { skippedSize++; continue; } // skip >5MB for now
+
+                scanned++;
+                string rel = Path.GetRelativePath(_baseDirectory, file);
+                int lineNo = 0;
+                string? prevLine = null;
+                bool emittedPrev = false;
+                foreach (var line in File.ReadLines(file))
+                {
+                    lineNo++;
+                    bool hit = line.Contains(cmd.Query!, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+                    if (!hit)
+                    {
+                        prevLine = line;
+                        emittedPrev = false;
+                        continue;
+                    }
+
+                    if (matches.Count >= offset + limit)
+                    {
+                        // Exact count for the current file only; the global count is a lower bound.
+                        stoppedEarly = true;
+                        break;
+                    }
+                    if (matches.Count >= offset)
+                    {
+                        if (cmd.Context && prevLine != null && !emittedPrev)
+                        {
+                            matches.Add(($"{rel}:{lineNo - 1} (ctx)", TruncateLine(prevLine, -1)));
+                            emittedPrev = true;
+                        }
+                        matches.Add(($"{rel}:{lineNo}", TruncateLine(line, line.IndexOf(cmd.Query!, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))));
+                    }
+                }
+            }
+            catch
+            {
+                // unreadable or binary file; silently skip
+            }
+        }
+
+        var sb = new System.Text.StringBuilder();
+        if (matches.Count == 0 && offset == 0)
+            return $"[grep \"{cmd.Query}\" in {root}{(string.IsNullOrWhiteSpace(cmd.Pattern) ? "" : $" matching {cmd.Pattern}")}]: no matches ({scanned} file(s) scanned).";
+
+        int start = Math.Min(offset, matches.Count);
+        int end = Math.Min(offset + limit, matches.Count);
+        sb.AppendLine($"[grep \"{cmd.Query}\" in {root}] (matches {start + 1}-{end} of {matches.Count}{(stoppedEarly ? "+ (at least)" : "")}):");
+        for (int i = start; i < end; i++)
+            sb.AppendLine($"{matches[i].Location}: {matches[i].Text}");
+
+        if (stoppedEarly)
+            sb.AppendLine($"...({Math.Max(1, matches.Count - end)}+ more matches exist beyond this page. Next page: {{\"cmd\":\"grep\",\"root\":\"{cmd.Root ?? "./"}\",\"query\":\"{cmd.Query}\",\"offset\":{end},\"limit\":{limit}}})");
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Caps a matched line at ~200 chars. When a match index is known, centers the
+    /// window on the match so minified single-line files still show the interesting part.
+    /// </summary>
+    private static string TruncateLine(string line, int matchIndex)
+    {
+        line = line.Replace("\r", "").Trim();
+        const int budget = 200;
+        if (line.Length <= budget)
+            return line;
+
+        if (matchIndex >= 0)
+        {
+            int start = Math.Max(0, matchIndex - budget / 2);
+            string window = line.Substring(start, Math.Min(budget, line.Length - start));
+            return (start > 0 ? "..." : "") + window + "..." + $" (line is {line.Length} chars)";
+        }
+
+        return line.Substring(0, budget) + $"... (line is {line.Length} chars)";
     }
 
     /// <summary>
@@ -597,12 +1262,14 @@ public class LlmExecutor
         // Skip if exists
         if (Directory.Exists(fullPath))
         {
+            _skipNotes.Add($"create_folder: '{path}' already exists (skipped)");
             LlmDebugLogger.LogExecution($"create_folder: skipped '{path}' (already exists)");
             return;
         }
 
         if (File.Exists(fullPath))
         {
+            _skipNotes.Add($"create_folder: '{path}' SKIPPED (a FILE with that name exists)");
             LlmDebugLogger.LogExecution($"create_folder: failed '{path}' (file with same name exists)", false);
             return;
         }
@@ -614,51 +1281,79 @@ public class LlmExecutor
         }
         catch (Exception ex)
         {
+            _failNotes.Add($"create_folder: '{path}' failed - {ex.Message}");
             LlmDebugLogger.LogExecution($"create_folder: failed '{path}' - {ex.Message}", false);
         }
     }
 
     private void ExecuteCreateFile(LlmCommand cmd)
     {
-        if (string.IsNullOrEmpty(cmd.Name)) return;
-
-        string fileName = cmd.Name;
-        if (Path.IsPathRooted(fileName) ||
-            fileName.Contains(Path.DirectorySeparatorChar) ||
-            fileName.Contains(Path.AltDirectorySeparatorChar) ||
-            fileName is "." or "..")
+        if (string.IsNullOrEmpty(cmd.Name))
         {
-            LlmDebugLogger.LogExecution($"create_file: rejected path-like name '{cmd.Name}'", false);
+            _failNotes.Add("create_file: missing 'name'.");
             return;
         }
 
-        // Clean filename
-        foreach (char c in Path.GetInvalidFileNameChars())
-            fileName = fileName.Replace(c, '_');
+        string rawName = cmd.Name.Trim();
 
-        string fullPath = Path.Combine(_baseDirectory, fileName);
+        // Allow relative subfolder paths ("scratch/note.txt"); reject rooted or escaping paths.
+        if (Path.IsPathRooted(rawName) || rawName is "." or "..")
+        {
+            _failNotes.Add($"create_file: rejected rooted/relative-escape name '{cmd.Name}' (use a relative path inside the current directory).");
+            LlmDebugLogger.LogExecution($"create_file: rejected rooted name '{cmd.Name}'", false);
+            return;
+        }
 
-        // Auto-rename if exists to avoid overwriting
+        var segments = rawName.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(s => s == "." || s == ".."))
+        {
+            _failNotes.Add($"create_file: rejected name containing '.' or '..' segments: '{cmd.Name}'.");
+            LlmDebugLogger.LogExecution($"create_file: rejected escaping name '{cmd.Name}'", false);
+            return;
+        }
+
+        // Clean each segment of invalid filename chars.
+        var invalid = Path.GetInvalidFileNameChars();
+        string cleanedRel = string.Join(Path.DirectorySeparatorChar.ToString(),
+            segments.Select(s => invalid.Aggregate(s, (acc, c) => acc.Replace(c, '_'))));
+
+        string fullPath = Path.GetFullPath(Path.Combine(_baseDirectory, cleanedRel));
+        if (!IsWithinBaseDirectory(fullPath))
+        {
+            _failNotes.Add($"create_file: resolved path '{fullPath}' is outside the current directory.");
+            LlmDebugLogger.LogExecution($"create_file: rejected outside-base path '{cmd.Name}'", false);
+            return;
+        }
+
+        // Auto-rename if exists to avoid overwriting (name only, never the parent path).
         if (File.Exists(fullPath))
         {
+            string fileName = Path.GetFileName(fullPath);
             string nameWithoutExt = Path.GetFileNameWithoutExtension(fileName);
             string ext = Path.GetExtension(fileName);
+            string dir = Path.GetDirectoryName(fullPath)!;
             int i = 1;
-            while (File.Exists(fullPath))
+            do
             {
-                fullPath = Path.Combine(_baseDirectory, $"{nameWithoutExt}_{i}{ext}");
+                fullPath = Path.Combine(dir, $"{nameWithoutExt}_{i}{ext}");
                 i++;
             }
+            while (File.Exists(fullPath));
         }
 
         try
         {
+            string? parent = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                Directory.CreateDirectory(parent);
+
             File.WriteAllText(fullPath, cmd.Content ?? "");
             _operations.Add(new CreateFileOperation(fullPath));
-            LlmDebugLogger.LogExecution($"create_file: '{Path.GetFileName(fullPath)}'");
+            LlmDebugLogger.LogExecution($"create_file: '{Path.GetRelativePath(_baseDirectory, fullPath)}'");
         }
         catch (Exception ex)
         {
+            _failNotes.Add($"create_file: '{rawName}' failed to write - {ex.Message}");
             LlmDebugLogger.LogError($"Failed to create file {cmd.Name}: {ex.Message}");
         }
     }
@@ -695,6 +1390,7 @@ public class LlmExecutor
         // No overwriting
         if (File.Exists(destPath))
         {
+            _skipNotes.Add($"rename: '{Path.GetFileName(sourcePath)}' -> '{newName}' SKIPPED (a file named '{newName}' already exists there)");
             LlmDebugLogger.LogExecution($"rename: skipped ('{newName}' already exists)", false);
             return;
         }
@@ -709,6 +1405,7 @@ public class LlmExecutor
         }
         catch (Exception ex)
         {
+            _failNotes.Add($"rename: '{Path.GetFileName(sourcePath)}' failed - {ex.Message}");
             LlmDebugLogger.LogExecution($"rename: failed - {ex.Message}", false);
         }
     }
@@ -750,6 +1447,7 @@ public class LlmExecutor
             // No overwrites - skip if exists
             if (File.Exists(newPath))
             {
+                _skipNotes.Add($"move: '{fileName}' SKIPPED (a file with that name already exists in the destination)");
                 LlmDebugLogger.LogExecution($"move: skipped '{fileName}' (already exists at destination)", false);
                 continue;
             }
@@ -764,6 +1462,7 @@ public class LlmExecutor
             }
             catch (Exception ex)
             {
+                _failNotes.Add($"move: '{fileName}' failed - {ex.Message}");
                 LlmDebugLogger.LogExecution($"move: failed '{fileName}' - {ex.Message}", false);
             }
         }

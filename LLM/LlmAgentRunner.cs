@@ -433,7 +433,10 @@ public class LlmAgentRunner
                     parts.Add($"search {cmd.Pattern ?? "?"}");
                     break;
                 case "search_tags":
-                    parts.Add($"search_tags [{(cmd.Tags != null ? string.Join(",", cmd.Tags) : "?")}]");
+                    parts.Add($"search_tags [{(cmd.Tags != null && cmd.Tags.Count > 0 ? string.Join(",", cmd.Tags) : "*")}]{(cmd.MatchMode == "any" ? " (any)" : "")}");
+                    break;
+                case "list_tags":
+                    parts.Add($"list_tags{(string.IsNullOrWhiteSpace(cmd.Query) ? "" : $" '{cmd.Query}'")}");
                     break;
                 case "tag":
                     parts.Add($"tag {cmd.Files?.Count ?? 0} file(s)");
