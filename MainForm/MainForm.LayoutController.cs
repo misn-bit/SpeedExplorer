@@ -285,8 +285,11 @@ public partial class MainForm
                 Font = _statusBarDpiFont,
                 SizingGrip = true,
                 AutoSize = false,
-                Height = _owner.Scale(20),
-                Padding = _owner.Scale(new Padding(1, 0, 1, 0))
+                Height = _owner.Scale(20)
+                // NOTE: Do not set Padding on this strip. A non-zero StatusStrip.Padding
+                // combined with the Spring path label makes WinForms lay out the last
+                // item (the Tiles toggle) outside the strip (below/right of its bounds),
+                // where it is clipped and invisible. See _tiles bug history.
             };
 
             _owner._pathLabel = new ToolStripStatusLabel("")
@@ -360,7 +363,8 @@ public partial class MainForm
                 item.Font = newFont;
 
             status.Height = _owner.Scale(20);
-            status.Padding = _owner.Scale(new Padding(1, 0, 1, 0));
+            // Keep StatusStrip.Padding at zero here (see CreateStatusBar): a non-zero
+            // padding plus the Spring path label pushes the Tiles toggle out of view.
             _owner._pathLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._statusLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._selectionCountLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
