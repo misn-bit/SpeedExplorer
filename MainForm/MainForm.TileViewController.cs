@@ -46,10 +46,14 @@ public partial class MainForm
         private long _lastStatusTick;
 
         private const int AsyncPopulateThreshold = 1200;
-        private const int InitialBatchSize = 120;
         private const int PopulateTimerIntervalMs = 16;
-        private const int PopulateBatchMaxPerTick = 64;
-        private const int PopulateChunkSize = 16;
+        // Large folders get "basic" tiles first (name + tag only, no icon
+        // loads queued) and icons are attached lazily for the visible range.
+        // The native Tile view re-flows on every batch commit, so small chunks
+        // are O(n^2) overall and hang on huge folders; big chunks keep each
+        // tick short and the total population fast.
+        private const int BasicTileChunkSize = 1024;
+        private const int BasicTileBatchMaxPerTick = 2048;
         private const int PopulateTimeBudgetMs = 6;
         private const int LargeFolderUniqueDeferThreshold = 5000;
         private const int ImmediateUniqueBudget = 320;
@@ -250,8 +254,11 @@ public partial class MainForm
                 return;
             }
 
-            int firstBatch = Math.Min(InitialBatchSize, total);
-            AddTileBatch(0, firstBatch);
+            // Large folder: materialize a first chunk of basic tiles
+            // synchronously so the viewport is never empty, then stream the
+            // rest via the populate timer.
+            int firstBatch = Math.Min(BasicTileChunkSize, total);
+            AddBasicTileBatch(0, firstBatch);
             QueueIconsForVisibleItems(prioritize: true);
             _nextPopulateIndex = firstBatch;
             _isPopulating = true;
@@ -292,7 +299,10 @@ public partial class MainForm
                 items = new List<ListViewItem>(1);
                 _iconBindings[key] = items;
             }
-            items.Add(listItem);
+            // Repeated viewport passes can bind the same tile several times;
+            // keep one entry per tile.
+            if (!items.Contains(listItem))
+                items.Add(listItem);
         }
 
         public void HandleIconReady(string key)
@@ -380,11 +390,14 @@ public partial class MainForm
             var settings = AppSettings.Current;
             bool colored = settings.UseSystemIcons;
             bool preferHighQualityLarge = _owner.GetEffectiveIconSize() >= 64;
+            bool changed = false;
             for (int i = top; i < limit; i++)
             {
                 FileItem item = State.Items[i];
                 if (item.IsShellItem || string.IsNullOrWhiteSpace(item.FullPath))
                     continue;
+
+                var lvi = lv.Items[i];
 
                 bool isExeOrLnk = item.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
                                   item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
@@ -392,19 +405,54 @@ public partial class MainForm
                                   item.Extension.Equals(".ico", StringComparison.OrdinalIgnoreCase);
                 bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
                 bool isImage = FileSystemService.IsImageFile(item.FullPath);
-                if (!unique && !(isImage && settings.ShowThumbnails))
-                    continue;
-                if (_owner._smallIcons.Images.ContainsKey(item.FullPath))
-                    continue;
 
                 string prefix = colored ? "sys_" : "gray_";
                 string genericKey = item.IsDirectory
                     ? $"{prefix}folder"
                     : (isImage ? $"{prefix}image" : $"{prefix}{(string.IsNullOrWhiteSpace(item.Extension) ? ".noext" : item.Extension)}");
                 string extLookup = string.IsNullOrWhiteSpace(item.Extension) ? "file" : item.Extension;
-                _owner._iconLoadService?.EnsureGenericIcon(genericKey, extLookup, item.IsDirectory, colored);
-                _owner._iconLoadService?.QueueIconLoad(item.FullPath, item.IsDirectory, colored, prioritize: prioritize);
+
+                if (unique || (isImage && settings.ShowThumbnails))
+                {
+                    string uniqueKey = item.FullPath;
+                    if (_owner._smallIcons.Images.ContainsKey(uniqueKey))
+                    {
+                        // Icon already loaded: attach it directly.
+                        if (!string.Equals(lvi.ImageKey, uniqueKey, StringComparison.Ordinal))
+                        {
+                            lvi.ImageKey = uniqueKey;
+                            changed = true;
+                        }
+                        continue;
+                    }
+
+                    _owner._iconLoadService?.EnsureGenericIcon(genericKey, extLookup, item.IsDirectory, colored);
+                    if (ShouldQueueUniqueIconNow(uniqueKey))
+                        _owner._iconLoadService?.QueueIconLoad(item.FullPath, item.IsDirectory, colored, prioritize: prioritize);
+
+                    // Basic tiles have no icon yet; bind them so HandleIconReady
+                    // attaches the icon as soon as the load completes.
+                    RegisterIconBinding(uniqueKey, lvi);
+                }
+                else
+                {
+                    if (_owner._smallIcons.Images.ContainsKey(genericKey))
+                    {
+                        if (!string.Equals(lvi.ImageKey, genericKey, StringComparison.Ordinal))
+                        {
+                            lvi.ImageKey = genericKey;
+                            changed = true;
+                        }
+                        continue;
+                    }
+
+                    _owner._iconLoadService?.QueueIconLoad(genericKey, item.IsDirectory, colored, lookupPath: item.IsDirectory ? null : extLookup, prioritize: prioritize);
+                    RegisterIconBinding(genericKey, lvi);
+                }
             }
+
+            if (changed)
+                lv.Invalidate();
         }
 
         private void EnsurePopulateTimer()
@@ -475,6 +523,7 @@ public partial class MainForm
             {
                 _isPopulating = false;
                 _populateTimer?.Stop();
+                QueueIconsForVisibleItems(prioritize: true);
                 _owner._statusLabel.Text = string.Format(Localization.T("status_ready_items"), State.Items.Count);
                 return;
             }
@@ -485,16 +534,16 @@ public partial class MainForm
             _owner._listView.BeginUpdate();
             try
             {
-                while (_nextPopulateIndex < _populateTotal && added < PopulateBatchMaxPerTick)
+                while (_nextPopulateIndex < _populateTotal && added < BasicTileBatchMaxPerTick)
                 {
                     if (added > 0 && sw.ElapsedMilliseconds >= PopulateTimeBudgetMs)
                         break;
 
                     int remaining = _populateTotal - _nextPopulateIndex;
-                    int chunk = Math.Min(PopulateChunkSize, Math.Min(PopulateBatchMaxPerTick - added, remaining));
+                    int chunk = Math.Min(BasicTileChunkSize, Math.Min(BasicTileBatchMaxPerTick - added, remaining));
                     if (chunk <= 0) break;
 
-                    AddTileBatch(_nextPopulateIndex, chunk);
+                    AddBasicTileBatch(_nextPopulateIndex, chunk);
                     _nextPopulateIndex += chunk;
                     added += chunk;
                 }
@@ -522,6 +571,89 @@ public partial class MainForm
                 batch[i] = _owner.BuildListViewItem(State.Items[startIndex + i], includeSubItems: false);
             }
             _owner._listView.Items.AddRange(batch);
+        }
+
+        /// <summary>
+        /// Adds tiles without queuing any icon loads: name + tag, plus an icon
+        /// key only when the wanted image is already present in the ImageList.
+        /// Icons for the visible range arrive later through
+        /// QueueIconsForVisibleItems, which also registers icon bindings.
+        /// </summary>
+        private void AddBasicTileBatch(int startIndex, int count)
+        {
+            if (count <= 0) return;
+
+            var settings = AppSettings.Current;
+            bool emoji = settings.UseEmojiIcons;
+            bool colored = settings.UseSystemIcons;
+            string prefix = colored ? "sys_" : "gray_";
+            bool preferHighQualityLarge = _owner.GetEffectiveIconSize() >= 64;
+            var images = _owner._smallIcons.Images;
+
+            var batch = new ListViewItem[count];
+            for (int i = 0; i < count; i++)
+            {
+                FileItem item = State.Items[startIndex + i];
+
+                string displayName = item.Name;
+                if (emoji)
+                {
+                    displayName = (item.IsDirectory ? "📁 " :
+                                   FileSystemService.IsImageFile(item.FullPath) ? "🖼️ " : "📄 ") + item.Name;
+                }
+
+                string imageKey = "";
+                if (settings.ShowIcons && !emoji && !item.IsShellItem)
+                {
+                    bool isImage = FileSystemService.IsImageFile(item.FullPath);
+                    string effectiveExt = string.IsNullOrWhiteSpace(item.Extension) ? ".noext" : item.Extension;
+                    imageKey = item.IsDirectory
+                        ? prefix + "folder"
+                        : (isImage ? prefix + "image" : prefix + effectiveExt);
+
+                    bool isExeOrLnk = item.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                                      item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                                      item.Extension.Equals(".url", StringComparison.OrdinalIgnoreCase) ||
+                                      item.Extension.Equals(".ico", StringComparison.OrdinalIgnoreCase);
+                    bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
+
+                    // Prefer a per-file icon/thumbnail when it is already cached.
+                    if ((unique || (isImage && settings.ShowThumbnails)) && images.ContainsKey(item.FullPath))
+                        imageKey = item.FullPath;
+
+                    if (!images.ContainsKey(imageKey))
+                        imageKey = "";
+                }
+
+                batch[i] = new ListViewItem(displayName)
+                {
+                    Tag = item,
+                    ImageKey = imageKey
+                };
+            }
+
+            _owner._listView.Items.AddRange(batch);
+        }
+
+        /// <summary>
+        /// Synchronously materializes basic tiles up to (and including) `index`
+        /// so callers that need a concrete ListViewItem for a given index
+        /// (selection restore, scroll-to-item) work while large-folder
+        /// population is still streaming.
+        /// </summary>
+        public void MaterializeUpTo(int index)
+        {
+            if (!_isTileView || _owner._listView == null || _owner._listView.IsDisposed)
+                return;
+
+            int target = Math.Min(index + 1, State.Items.Count);
+            int have = _owner._listView.Items.Count;
+            if (target <= have) return;
+
+            _populateTimer?.Stop();
+            AddBasicTileBatch(have, target - have);
+            _nextPopulateIndex = Math.Max(_nextPopulateIndex, target);
+            if (_isPopulating) _populateTimer?.Start();
         }
     }
 }

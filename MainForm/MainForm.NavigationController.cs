@@ -882,7 +882,13 @@ public partial class MainForm
                         if (index >= 0)
                         {
                             if (IsTileView && index >= _listView.Items.Count)
-                                continue;
+                            {
+                                // Large-folder tiles populate lazily; make sure
+                                // this index exists before selecting it.
+                                _tileViewController.MaterializeUpTo(index);
+                                if (index >= _listView.Items.Count)
+                                    continue;
+                            }
                             _listView.SelectedIndices.Add(index);
                             if (!restored)
                             {
@@ -901,6 +907,8 @@ public partial class MainForm
                         var index = State.Items.FindIndex(x => x.Name == lastSelectedName);
                         if (index >= 0)
                         {
+                            if (IsTileView && index >= _listView.Items.Count)
+                                _tileViewController.MaterializeUpTo(index);
                             if (!IsTileView || index < _listView.Items.Count)
                             {
                                 _listView.SelectedIndices.Add(index);
