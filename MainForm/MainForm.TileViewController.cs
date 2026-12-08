@@ -397,6 +397,13 @@ public partial class MainForm
                 if (item.IsShellItem || string.IsNullOrWhiteSpace(item.FullPath))
                     continue;
 
+                // Drive/USB tiles have their own icon pipeline (BuildListViewItem +
+                // EnsureDriveTileIcon). A generic pass would resolve them to the
+                // folder key and overwrite the drive icon.
+                if (item.Extension.Equals(".drive", StringComparison.OrdinalIgnoreCase) ||
+                    item.Extension.Equals(".usb", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 var lvi = lv.Items[i];
 
                 bool isExeOrLnk = item.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
@@ -605,6 +612,15 @@ public partial class MainForm
                 string imageKey = "";
                 if (settings.ShowIcons && !emoji && !item.IsShellItem)
                 {
+                    if (item.Extension.Equals(".drive", StringComparison.OrdinalIgnoreCase) ||
+                        item.Extension.Equals(".usb", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Drives/USB get their dedicated tile icons elsewhere;
+                        // fall back to the plain built-in keys that every set has.
+                        imageKey = item.Extension.Equals(".usb", StringComparison.OrdinalIgnoreCase) ? "usb" : "drive";
+                    }
+                    else
+                    {
                     bool isImage = FileSystemService.IsImageFile(item.FullPath);
                     string effectiveExt = string.IsNullOrWhiteSpace(item.Extension) ? ".noext" : item.Extension;
                     imageKey = item.IsDirectory
@@ -623,6 +639,7 @@ public partial class MainForm
 
                     if (!images.ContainsKey(imageKey))
                         imageKey = "";
+                    }
                 }
 
                 batch[i] = new ListViewItem(displayName)

@@ -487,6 +487,13 @@ public partial class MainForm
                 {
                     lvi.ImageKey = item.Extension == ".usb" ? "usb" : "drive";
                 }
+
+                // The drive icon is final here. Drop any pending generic-key
+                // bindings, otherwise a late sys_folder load (e.g. on a fresh
+                // start before default icons are preloaded) would overwrite
+                // the drive icon with a folder icon via HandleIconReady.
+                pendingUniqueKey = null;
+                pendingResolvedKey = null;
             }
 
             if (_owner.IsTileView && !string.IsNullOrEmpty(pendingUniqueKey))
