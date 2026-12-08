@@ -93,7 +93,7 @@ public partial class MainForm
                 if (inInput && !isFocusOrGlobal)
                     return false; // Let the focused input handle it.
 
-                ExecuteAction(action);
+                ExecuteAction(action, keyData);
                 return true;
             }
 
@@ -103,7 +103,7 @@ public partial class MainForm
             return false;
         }
 
-        public void ExecuteAction(string action)
+        public void ExecuteAction(string action, Keys pressedKeyData = default)
         {
             if (action.StartsWith("SwitchTab", StringComparison.OrdinalIgnoreCase) &&
                 int.TryParse(action["SwitchTab".Length..], out var tabNumber))
@@ -185,11 +185,11 @@ public partial class MainForm
                     break;
                 case "ZoomIconsIn":
                 case "ZoomIconsInNumpad":
-                    _owner._iconZoomController.HandleZoomHotkey(1);
+                    _owner._iconZoomController.HandleZoomHotkey(1, pressedKeyData);
                     break;
                 case "ZoomIconsOut":
                 case "ZoomIconsOutNumpad":
-                    _owner._iconZoomController.HandleZoomHotkey(-1);
+                    _owner._iconZoomController.HandleZoomHotkey(-1, pressedKeyData);
                     break;
             }
         }

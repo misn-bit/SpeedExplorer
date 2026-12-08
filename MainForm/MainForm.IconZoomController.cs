@@ -11,13 +11,25 @@ public partial class MainForm
     private sealed class IconZoomController : IDisposable
     {
         private const int ApplyDebounceMs = 500;
+        private const int ReleasePollIntervalMs = 30;
+        private const int VK_CONTROL = 0x11;
+        private const int VK_SHIFT = 0x10;
+        private const int VK_MENU = 0x12;
+        private const int VK_LWIN = 0x5B;
+        private const int VK_RWIN = 0x5C;
 
         private readonly MainForm _owner;
         private readonly System.Windows.Forms.Timer _applyTimer;
+        private readonly System.Windows.Forms.Timer _modifierReleaseTimer;
         private int _baseSize;
         private string? _zoomPath;
         private int _steps;
         private int _pendingSize;
+        // True when the zoom session was started with a modifier held
+        // (Ctrl+wheel or a modifier hotkey): the change then applies as soon
+        // as all modifiers are released. Single-key hotkeys have no modifier
+        // to wait for, so they keep the debounce timer.
+        private bool _zoomApplyOnModifierRelease;
         private ZoomSizePreviewOverlay? _previewOverlay;
 
         public IconZoomController(MainForm owner)
@@ -25,6 +37,8 @@ public partial class MainForm
             _owner = owner;
             _applyTimer = new System.Windows.Forms.Timer { Interval = ApplyDebounceMs };
             _applyTimer.Tick += (s, e) => ApplyPendingZoom();
+            _modifierReleaseTimer = new System.Windows.Forms.Timer { Interval = ReleasePollIntervalMs };
+            _modifierReleaseTimer.Tick += (s, e) => TickModifierRelease();
         }
 
         public void Dispose()
@@ -43,11 +57,17 @@ public partial class MainForm
                 }
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            try { _modifierReleaseTimer.Stop(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            try { _modifierReleaseTimer.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
         }
 
         public void HandleMouseWheel(object? sender, MouseEventArgs e)
         {
             if ((Control.ModifierKeys & Keys.Control) == 0) return;
+
+            // Wheel zoom always happens with Ctrl held; apply the change as
+            // soon as the modifiers are let go.
+            _zoomApplyOnModifierRelease = true;
 
             NavigationDebugLogger.Log($"ICON_SIZE_WHEEL path=\"{_owner.State.CurrentPath}\" delta={e.Delta} current={_owner.GetLogicalIconSize()}");
 
@@ -64,10 +84,16 @@ public partial class MainForm
             QueueZoomDelta(Math.Sign(notches), Math.Abs(notches));
         }
 
-        public void HandleZoomHotkey(int direction)
+        public void HandleZoomHotkey(int direction, Keys pressedKeyData = default)
         {
             if (direction == 0)
                 return;
+
+            // Modifier hotkeys can apply on modifier release; single-key
+            // hotkeys cannot detect a release, so they fall back to the
+            // debounce timer.
+            _zoomApplyOnModifierRelease =
+                (pressedKeyData & (Keys.Control | Keys.Alt | Keys.Shift | Keys.LWin | Keys.RWin)) != 0;
 
             if (_baseSize == 0)
             {
@@ -112,9 +138,43 @@ public partial class MainForm
 
             ShowZoomPreview(_owner.GetEffectiveIconSizeForLogicalSize(_pendingSize));
 
-            _applyTimer.Stop();
-            _applyTimer.Start();
+            if (_zoomApplyOnModifierRelease)
+            {
+                // Apply the moment the modifier keys are released instead of
+                // waiting out the debounce.
+                _applyTimer.Stop();
+                if (!_modifierReleaseTimer.Enabled)
+                    _modifierReleaseTimer.Start();
+            }
+            else
+            {
+                _modifierReleaseTimer.Stop();
+                _applyTimer.Stop();
+                _applyTimer.Start();
+            }
         }
+
+        private void TickModifierRelease()
+        {
+            if (_steps == 0)
+            {
+                _modifierReleaseTimer.Stop();
+                return;
+            }
+
+            if (!IsAnyZoomModifierDown())
+            {
+                _modifierReleaseTimer.Stop();
+                CommitPendingZoom(applyUi: true);
+            }
+        }
+
+        private static bool IsAnyZoomModifierDown()
+            => (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
+               (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
+               (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
+               (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+               (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
 
         private void ApplyPendingZoom()
         {
@@ -167,6 +227,7 @@ public partial class MainForm
         private void CommitPendingZoom(bool applyUi)
         {
             try { HideZoomPreview(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            _modifierReleaseTimer.Stop();
 
             bool hasZoomChange = _steps != 0;
             int target = _pendingSize > 0 ? _pendingSize : _baseSize;
@@ -179,9 +240,10 @@ public partial class MainForm
             if (hasZoomChange && applyUi && !_owner.IsDisposed && !_owner.Disposing &&
                 string.Equals(_owner.State.CurrentPath, zoomPath, StringComparison.OrdinalIgnoreCase))
             {
-                _owner.ApplySettings();
-                if (_owner.IsTileView)
-                    _owner.UpdateTileViewMetrics();
+                // Targeted icon-size application: swaps the cached ImageList
+                // set and requeues the visible items. A full ApplySettings
+                // pass would rebuild unrelated UI (sidebar etc.) and flash.
+                _owner.ApplyEffectiveIconSizeIfNeeded();
             }
 
             _baseSize = 0;
