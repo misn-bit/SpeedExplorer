@@ -238,9 +238,12 @@ public partial class MainForm
             if (_owner._listView == null || !_isTileView) return;
 
             int icon = _owner.GetEffectiveIconSize();
+            // Tile view draws from LargeImageList, which is twice the selected
+            // icon size. Base row height on that physical image height.
+            int largeIconHeight = _owner._largeIcons.ImageSize.Height;
             _owner._listView.TileSize = new Size(
                 Math.Max(_owner.Scale(200), icon * 4),
-                Math.Max(_owner.Scale(60), icon + _owner.Scale(24)));
+                Math.Max(_owner.Scale(60), largeIconHeight + _owner.Scale(24)));
         }
 
         public void PopulateTileItems(bool refreshLargeIcons = false)
@@ -336,10 +339,8 @@ public partial class MainForm
                     if (!ReferenceEquals(item.ListView, _owner._listView))
                         continue;
                     if (!string.Equals(item.ImageKey, key, StringComparison.OrdinalIgnoreCase))
-                    {
                         item.ImageKey = key;
-                        changed = true;
-                    }
+                    changed = true;
                 }
                 catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
             }
@@ -440,14 +441,18 @@ public partial class MainForm
                     string uniqueKey = item.FullPath;
                     if (_owner._smallIcons.Images.ContainsKey(uniqueKey))
                     {
-                        if (refreshLargeIcons && refreshedLargeKeys!.Add(uniqueKey))
+                        if (refreshLargeIcons)
                         {
-                            _owner._iconLoadService?.QueueIconLoad(
-                                uniqueKey,
-                                item.IsDirectory,
-                                colored,
-                                prioritize: prioritize,
-                                forceReload: true);
+                            RegisterIconBinding(uniqueKey, lvi);
+                            if (refreshedLargeKeys!.Add(uniqueKey))
+                            {
+                                _owner._iconLoadService?.QueueIconLoad(
+                                    uniqueKey,
+                                    item.IsDirectory,
+                                    colored,
+                                    prioritize: prioritize,
+                                    forceReload: true);
+                            }
                         }
 
                         // Icon already loaded: attach it directly.
@@ -471,15 +476,19 @@ public partial class MainForm
                 {
                     if (_owner._smallIcons.Images.ContainsKey(genericKey))
                     {
-                        if (refreshLargeIcons && refreshedLargeKeys!.Add(genericKey))
+                        if (refreshLargeIcons)
                         {
-                            _owner._iconLoadService?.QueueIconLoad(
-                                genericKey,
-                                item.IsDirectory,
-                                colored,
-                                lookupPath: item.IsDirectory ? null : extLookup,
-                                prioritize: prioritize,
-                                forceReload: true);
+                            RegisterIconBinding(genericKey, lvi);
+                            if (refreshedLargeKeys!.Add(genericKey))
+                            {
+                                _owner._iconLoadService?.QueueIconLoad(
+                                    genericKey,
+                                    item.IsDirectory,
+                                    colored,
+                                    lookupPath: item.IsDirectory ? null : extLookup,
+                                    prioritize: prioritize,
+                                    forceReload: true);
+                            }
                         }
 
                         if (!string.Equals(lvi.ImageKey, genericKey, StringComparison.Ordinal))
