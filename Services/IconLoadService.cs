@@ -12,8 +12,8 @@ namespace SpeedExplorer;
 internal sealed class IconLoadService : IDisposable
 {
     private readonly Control _ui;
-    private readonly ImageList _smallIcons;
-    private readonly ImageList _largeIcons;
+    private ImageList _smallIcons;
+    private ImageList _largeIcons;
     private readonly Action _requestRepaint;
     private readonly Action<string>? _iconApplied;
     private readonly Func<bool>? _shouldLoadLargeIcons;
@@ -70,6 +70,17 @@ internal sealed class IconLoadService : IDisposable
         _requestRepaint = requestRepaint ?? throw new ArgumentNullException(nameof(requestRepaint));
         _iconApplied = iconApplied;
         _shouldLoadLargeIcons = shouldLoadLargeIcons;
+    }
+
+    /// <summary>
+    /// Points the service at a different ImageList pair (e.g. after an icon
+    /// size change swapped the active sets). Callers should cancel in-flight
+    /// requests first so their bitmaps don't land in the outgoing lists.
+    /// </summary>
+    public void SwapImageLists(ImageList smallIcons, ImageList largeIcons)
+    {
+        _smallIcons = smallIcons;
+        _largeIcons = largeIcons;
     }
 
     public void Start()

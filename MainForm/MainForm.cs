@@ -47,8 +47,8 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private ToolStripStatusLabel _selectionCountLabel = null!;
     private ToolStripStatusLabel _searchSpinnerLabel = null!;
     private ToolStripStatusLabel _viewToggleLabel = null!;
-    private readonly ImageList _smallIcons;
-    private readonly ImageList _largeIcons;
+    private ImageList _smallIcons;
+    private ImageList _largeIcons;
     private SplitContainer _splitContainer = null!;
     private Panel _navPanel = null!;
     private Control _searchControl = null!;
@@ -270,7 +270,26 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         int target = GetEffectiveIconSize(path);
         if (_smallIcons.ImageSize.Width == target)
             return;
-        ApplySettings(refreshCurrent: false);
+
+        // Targeted swap instead of a full ApplySettings pass: no sidebar
+        // rebuild, no font work — just the new ImageList set and whatever
+        // requeue the current view mode needs.
+        ActivateIconSetForSize(target);
+
+        if (_listView == null || _listView.IsDisposed)
+            return;
+
+        if (IsTileView)
+        {
+            UpdateTileViewMetrics();
+            _tileViewController.PopulateTileItems();
+        }
+        else
+        {
+            _listViewInteractionController.InvalidateRowCache();
+            _listViewInteractionController.RequeueVisibleIcons();
+        }
+        _listView.Invalidate();
     }
 
     private void BeginNavigationFreezeVisual()
@@ -963,67 +982,143 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private ImageList CreateIconList(int size)
         => _startupIconController.CreateIconList(size);
 
-    /// Rebuilds both ImageLists at the current effective (DPI-scaled) icon size.
-    /// Previously loaded bitmaps are dropped because they were fetched for the
-    /// previous pixel size (stretching them would look blurry). Callers must
-    /// re-queue icon loads for visible items afterwards.
+    /// <summary>
+    /// A small+large ImageList pair built for one effective icon size. Icon
+    /// sets are cached per size so navigating between folders that remember
+    /// different icon sizes swaps ImageList references instead of paying for a
+    /// synchronous shell-icon rebuild every time.
+    /// </summary>
+    private sealed class IconSet
+    {
+        public ImageList Small = null!;
+        public ImageList Large = null!;
+    }
+
+    private readonly Dictionary<int, IconSet> _iconSetCache = new();
+    private readonly List<int> _iconSetLru = new(); // most recently used first
+    private const int MaxCachedIconSets = 4;
+
+    private IconSet GetOrCreateIconSet(int smallSize)
+    {
+        if (_iconSetCache.TryGetValue(smallSize, out var cached))
+        {
+            TouchIconSetLru(smallSize);
+            return cached;
+        }
+
+        var set = BuildDefaultIconSet(smallSize);
+        _iconSetCache[smallSize] = set;
+        _iconSetLru.Insert(0, smallSize);
+        EvictIconSets();
+        return set;
+    }
+
+    private IconSet BuildDefaultIconSet(int smallSize)
+    {
+        int largeSize = Math.Min(smallSize * 2, MaxImageListIconSize);
+        var set = new IconSet
+        {
+            Small = CreateIconList(smallSize),
+            Large = CreateIconList(largeSize)
+        };
+
+        // Pre-load System Folder icons (Colored & Gray) to avoid async delay/pop-in.
+        // Use dummy path for generic folder icon. Internal fallback icons and
+        // the stock image-file placeholders already come from CreateIconList.
+        try
+        {
+            string folderPath = "C:\\DummyFolder";
+            var smallSys = IconHelper.GetIconSized(folderPath, true, set.Small.ImageSize.Width, false, grayscale: false);
+            var largeSys = IconHelper.GetIconSized(folderPath, true, set.Large.ImageSize.Width, false, grayscale: false);
+            if (smallSys != null) set.Small.Images.Add("sys_folder", smallSys);
+            if (largeSys != null) set.Large.Images.Add("sys_folder", largeSys);
+
+            var smallGray = IconHelper.GetIconSized(folderPath, true, set.Small.ImageSize.Width, false, grayscale: true);
+            var largeGray = IconHelper.GetIconSized(folderPath, true, set.Large.ImageSize.Width, false, grayscale: true);
+            if (smallGray != null) set.Small.Images.Add("gray_folder", smallGray);
+            if (largeGray != null) set.Large.Images.Add("gray_folder", largeGray);
+        }
+        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+
+        return set;
+    }
+
+    private void TouchIconSetLru(int size)
+    {
+        _iconSetLru.Remove(size);
+        _iconSetLru.Insert(0, size);
+    }
+
+    private void EvictIconSets()
+    {
+        while (_iconSetLru.Count > MaxCachedIconSets)
+        {
+            int victim = _iconSetLru[_iconSetLru.Count - 1];
+            _iconSetLru.RemoveAt(_iconSetLru.Count - 1);
+            if (!_iconSetCache.TryGetValue(victim, out var set))
+                continue;
+            if (ReferenceEquals(set.Small, _smallIcons) || ReferenceEquals(set.Large, _largeIcons))
+                continue; // still the active set; keep it registered.
+            _iconSetCache.Remove(victim);
+            try { set.Small.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            try { set.Large.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+        }
+    }
+
+    /// <summary>
+    /// Swaps the live ImageLists to the cached set for `smallSize`. In-flight
+    /// icon loads are cancelled because their bitmaps target the outgoing
+    /// set's pixel size. Callers must re-queue icon loads for visible items
+    /// afterwards (or go through a populate/requeue path that does).
+    /// </summary>
+    private void ActivateIconSetForSize(int smallSize)
+    {
+        var set = GetOrCreateIconSet(smallSize);
+        if (ReferenceEquals(set.Small, _smallIcons) && ReferenceEquals(set.Large, _largeIcons))
+            return;
+
+        _iconLoadService?.CancelPending();
+
+        _smallIcons = set.Small;
+        _largeIcons = set.Large;
+        _iconLoadService?.SwapImageLists(_smallIcons, _largeIcons);
+        TouchIconSetLru(smallSize);
+
+        try
+        {
+            if (_listView != null && !_listView.IsDisposed)
+            {
+                _listView.LargeImageList = _largeIcons;
+                _listViewController.ApplyRowHeightSettings();
+            }
+        }
+        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+    }
+
+    /// <summary>
+    /// Makes sure the live ImageLists match the current effective icon size.
+    /// Sizes that were used before are restored from the icon-set cache (a
+    /// cheap reference swap); only unseen sizes pay for a synchronous default
+    /// icon build.
+    /// </summary>
     private void RebuildDefaultIconSets()
     {
         int iconSize = GetEffectiveIconSize();
-        int largeSize = Math.Min(iconSize * 2, MaxImageListIconSize);
-
-        _smallIcons.Images.Clear();
-        _largeIcons.Images.Clear();
-        _smallIcons.ImageSize = new Size(iconSize, iconSize);
-        _largeIcons.ImageSize = new Size(largeSize, largeSize);
-
-        // Default (internal) icons.
-        _smallIcons.Images.Add("folder", CreateFolderIcon(iconSize));
-        _smallIcons.Images.Add("file", CreateFileIcon(iconSize));
-        _smallIcons.Images.Add("image", CreateImageIcon(iconSize));
-        _smallIcons.Images.Add("drive", CreateDriveIcon(iconSize));
-        _smallIcons.Images.Add("usb", CreateUsbIcon(iconSize));
-        _smallIcons.Images.Add("computer", CreateComputerIcon(iconSize));
-
-        _largeIcons.Images.Add("folder", CreateFolderIcon(largeSize));
-        _largeIcons.Images.Add("file", CreateFileIcon(largeSize));
-        _largeIcons.Images.Add("image", CreateImageIcon(largeSize));
-        _largeIcons.Images.Add("drive", CreateDriveIcon(largeSize));
-        _largeIcons.Images.Add("usb", CreateUsbIcon(largeSize));
-        _largeIcons.Images.Add("computer", CreateComputerIcon(largeSize));
-
-        // Pre-load System Folder icons (Colored & Gray) to avoid async delay/pop-in.
-        // Use dummy path for generic folder icon.
-        string folderPath = "C:\\DummyFolder";
-        try
+        if (_smallIcons.ImageSize.Width == iconSize)
         {
-            var smallSys = IconHelper.GetIconSized(folderPath, true, _smallIcons.ImageSize.Width, false, grayscale: false);
-            var largeSys = IconHelper.GetIconSized(folderPath, true, _largeIcons.ImageSize.Width, false, grayscale: false);
-            if (smallSys != null) _smallIcons.Images.Add("sys_folder", smallSys);
-            if (largeSys != null) _largeIcons.Images.Add("sys_folder", largeSys);
-
-            var smallGray = IconHelper.GetIconSized(folderPath, true, _smallIcons.ImageSize.Width, false, grayscale: true);
-            var largeGray = IconHelper.GetIconSized(folderPath, true, _largeIcons.ImageSize.Width, false, grayscale: true);
-            if (smallGray != null) _smallIcons.Images.Add("gray_folder", smallGray);
-            if (largeGray != null) _largeIcons.Images.Add("gray_folder", largeGray);
+            // The active set already has the right size. Register it in the
+            // cache so future size changes can swap back to it instead of
+            // rebuilding from scratch.
+            if (!_iconSetCache.ContainsKey(iconSize))
+            {
+                _iconSetCache[iconSize] = new IconSet { Small = _smallIcons, Large = _largeIcons };
+                TouchIconSetLru(iconSize);
+                EvictIconSets();
+            }
+            return;
         }
-        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
 
-        // Image thumbnails load asynchronously. Keep a correctly sized,
-        // settings-aware Windows image icon visible until each thumbnail
-        // arrives instead of briefly showing the internal gray fallback.
-        try
-        {
-            var smallSysImage = IconHelper.GetStockImageFileIconSized(_smallIcons.ImageSize.Width);
-            var largeSysImage = IconHelper.GetStockImageFileIconSized(_largeIcons.ImageSize.Width);
-            var smallGrayImage = IconHelper.GetStockImageFileIconSized(_smallIcons.ImageSize.Width, grayscale: true);
-            var largeGrayImage = IconHelper.GetStockImageFileIconSized(_largeIcons.ImageSize.Width, grayscale: true);
-            if (smallSysImage != null) _smallIcons.Images.Add("sys_image", smallSysImage);
-            if (largeSysImage != null) _largeIcons.Images.Add("sys_image", largeSysImage);
-            if (smallGrayImage != null) _smallIcons.Images.Add("gray_image", smallGrayImage);
-            if (largeGrayImage != null) _largeIcons.Images.Add("gray_image", largeGrayImage);
-        }
-        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+        ActivateIconSetForSize(iconSize);
     }
 
     private void ApplySettings(bool refreshCurrent = true, bool applyTheme = true)
