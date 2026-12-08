@@ -110,6 +110,61 @@ public partial class MainForm
         public bool IsDarkTheme =>
             !string.Equals(AppSettings.Current.MainThemePreset, "Light", StringComparison.OrdinalIgnoreCase);
 
+        public ToolStripRenderer CreateStatusStripRenderer()
+            => new StatusStripRenderer(CurrentPalette);
+
+        private sealed class StatusStripRenderer : ToolStripProfessionalRenderer
+        {
+            private readonly Palette _theme;
+
+            public StatusStripRenderer(Palette theme)
+                : base(new StatusStripColorTable(theme))
+            {
+                _theme = theme;
+            }
+
+            protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
+            {
+                if (e.Item is not ToolStripButton button)
+                {
+                    base.OnRenderButtonBackground(e);
+                    return;
+                }
+
+                Color backColor = button.Pressed
+                    ? _theme.ActiveTabBackground
+                    : button.Selected
+                        ? _theme.ControlHoverBackground
+                        : button.Checked
+                            ? _theme.ActiveTabBackground
+                            : _theme.ControlBackground;
+                var bounds = new Rectangle(Point.Empty, button.Size);
+                using var brush = new SolidBrush(backColor);
+                e.Graphics.FillRectangle(brush, bounds);
+                using var pen = new Pen(_theme.BorderStrong);
+                e.Graphics.DrawRectangle(pen, bounds.X, bounds.Y, Math.Max(0, bounds.Width - 1), Math.Max(0, bounds.Height - 1));
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                if (e.ToolStrip is not StatusStrip)
+                    base.OnRenderToolStripBorder(e);
+            }
+        }
+
+        private sealed class StatusStripColorTable : ProfessionalColorTable
+        {
+            private readonly Palette _theme;
+
+            public StatusStripColorTable(Palette theme)
+            {
+                _theme = theme;
+            }
+
+            public override Color StatusStripGradientBegin => _theme.PanelBackground;
+            public override Color StatusStripGradientEnd => _theme.PanelBackground;
+        }
+
         public void ApplyMainWindowTheme()
         {
             var theme = CurrentPalette;
@@ -133,6 +188,8 @@ public partial class MainForm
             ApplyControlTheme(_owner._sidebar, theme.SidebarBackground, theme.Foreground);
             ApplyControlTheme(_owner._listView, theme.ListBackground, theme.Foreground);
             ApplyControlTheme(_owner._statusBar, theme.PanelBackground, theme.Foreground);
+            if (_owner._statusBar != null)
+                _owner._statusBar.Renderer = CreateStatusStripRenderer();
             RecolorContainer(_owner._navPanel, theme.PanelBackground, theme.Foreground);
             RecolorContainer(_owner._navButtonsPanel, theme.PanelBackground, theme.Foreground);
             RecolorContainer(_owner._windowButtonsPanel, theme.TitleBarBackground, theme.Foreground);
@@ -148,10 +205,9 @@ public partial class MainForm
                 _owner._pathLabel.ForeColor = theme.ForegroundSecondary;
             if (_owner._statusLabel != null)
                 _owner._statusLabel.ForeColor = theme.ForegroundSecondary;
-            if (_owner._viewToggleLabel != null)
+            if (_owner._viewToggleButton != null)
             {
-                _owner._viewToggleLabel.ForeColor = theme.ForegroundMuted;
-                _owner._viewToggleLabel.BackColor = Color.Transparent;
+                _owner._viewToggleButton.ForeColor = theme.Foreground;
             }
 
             ApplyButtonTheme(_owner._backBtn, theme, theme.PanelBackground);

@@ -23,10 +23,8 @@ public partial class MainForm
         _tileViewController.UpdateMetrics();
     }
 
-    private void UpdateViewToggleLabel()
-    {
-        _tileViewController.UpdateViewToggleLabel();
-    }
+    private void UpdateViewToggleButton()
+        => _tileViewController.UpdateViewToggleButton();
 
     private sealed class TileViewController
     {
@@ -153,7 +151,7 @@ public partial class MainForm
                 _owner._listView.EndUpdate();
             }
 
-            UpdateViewToggleLabel();
+            UpdateViewToggleButton();
         }
 
         public void ApplyViewModeForNavigation()
@@ -173,7 +171,7 @@ public partial class MainForm
                 {
                     UpdateMetrics();
                     _owner._listViewController.ApplyRowHeightSettings();
-                    UpdateViewToggleLabel();
+                    UpdateViewToggleButton();
                     return;
                 }
 
@@ -207,7 +205,7 @@ public partial class MainForm
 
                 if (alreadyDetailsVirtual)
                 {
-                    UpdateViewToggleLabel();
+                    UpdateViewToggleButton();
                     return;
                 }
 
@@ -230,7 +228,7 @@ public partial class MainForm
 
             _owner._listViewController.ApplyRowHeightSettings();
 
-            UpdateViewToggleLabel();
+            UpdateViewToggleButton();
         }
 
         public void UpdateMetrics()
@@ -285,10 +283,13 @@ public partial class MainForm
             _populateTimer!.Start();
         }
 
-        public void UpdateViewToggleLabel()
+        public void UpdateViewToggleButton()
         {
-            if (_owner._viewToggleLabel == null) return;
-            _owner._viewToggleLabel.Text = _isTileView ? Localization.T("view_details") : Localization.T("view_tiles");
+            if (_owner._viewToggleButton == null) return;
+
+            string nextMode = Localization.T(_isTileView ? "view_details" : "view_tiles");
+            _owner._viewToggleButton.Text = string.Format(Localization.T("button_switch_to"), nextMode);
+            _owner._viewToggleButton.Checked = _isTileView;
         }
 
         public void CancelPopulation()

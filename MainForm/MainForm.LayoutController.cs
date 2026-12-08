@@ -284,6 +284,8 @@ public partial class MainForm
                 ForeColor = _owner.ForeColor_Dark,
                 Font = _statusBarDpiFont,
                 SizingGrip = true,
+                ShowItemToolTips = false,
+                Renderer = _owner._themeController.CreateStatusStripRenderer(),
                 AutoSize = false,
                 Height = _owner.Scale(20)
                 // NOTE: Do not set Padding on this strip. A non-zero StatusStrip.Padding
@@ -330,21 +332,24 @@ public partial class MainForm
                 Margin = new Padding(0)
             };
 
-            _owner._viewToggleLabel = new ToolStripStatusLabel(Localization.T("view_tiles"))
+            _owner._viewToggleButton = new ToolStripButton()
             {
                 AutoSize = true,
                 Font = _statusBarDpiFont,
-                IsLink = false
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                CheckOnClick = true,
+                AutoToolTip = false,
+                Padding = _owner.Scale(new Padding(6, 1, 6, 1)),
+                Margin = _owner.Scale(new Padding(4, 0, 4, 0)),
+                ForeColor = _owner._themeController.CurrentPalette.Foreground
             };
-            _owner._viewToggleLabel.Click += (s, e) => _owner.ToggleTileView();
-            _owner._viewToggleLabel.ForeColor = _owner.MutedForeColor;
-            _owner._viewToggleLabel.Margin = _owner.Scale(new Padding(10, 0, 10, 0));
+            _owner._viewToggleButton.Click += (s, e) => _owner.ToggleTileView();
 
             status.Items.Add(_owner._pathLabel);
             status.Items.Add(_owner._statusLabel);
             status.Items.Add(_owner._selectionCountLabel);
             status.Items.Add(_owner._searchSpinnerLabel);
-            status.Items.Add(_owner._viewToggleLabel);
+            status.Items.Add(_owner._viewToggleButton);
 
             return status;
         }
@@ -369,7 +374,8 @@ public partial class MainForm
             _owner._statusLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._selectionCountLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._searchSpinnerLabel.Width = _owner.Scale(20);
-            _owner._viewToggleLabel.Margin = _owner.Scale(new Padding(10, 0, 10, 0));
+            _owner._viewToggleButton.Padding = _owner.Scale(new Padding(6, 1, 6, 1));
+            _owner._viewToggleButton.Margin = _owner.Scale(new Padding(4, 0, 4, 0));
             status.PerformLayout();
             status.Invalidate();
             oldFont?.Dispose();

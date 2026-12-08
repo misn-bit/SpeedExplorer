@@ -46,7 +46,7 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private ToolStripStatusLabel _statusLabel;
     private ToolStripStatusLabel _selectionCountLabel = null!;
     private ToolStripStatusLabel _searchSpinnerLabel = null!;
-    private ToolStripStatusLabel _viewToggleLabel = null!;
+    private ToolStripButton _viewToggleButton = null!;
     private ImageList _smallIcons;
     private ImageList _largeIcons;
     private SplitContainer _splitContainer = null!;
@@ -870,7 +870,7 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         _fastStartup = _startupSelectPaths != null && _startupSelectPaths.Count > 0;
         InitializeTabs(normalizedStartup);
 
-        UpdateViewToggleLabel();
+        UpdateViewToggleButton();
         _layoutController.InitializeLayoutAndLifecycle(normalizedStartup);
     }
 
