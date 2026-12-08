@@ -282,7 +282,7 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         if (IsTileView)
         {
             UpdateTileViewMetrics();
-            _tileViewController.PopulateTileItems();
+            _tileViewController.PopulateTileItems(refreshLargeIcons: true);
         }
         else
         {

@@ -35,7 +35,7 @@ public partial class MainForm
                 _owner._iconLoadService?.CancelPending();
                 _owner.RebuildDefaultIconSets();
                 if (_owner.IsTileView)
-                    _owner._tileViewController.PopulateTileItems();
+                    _owner._tileViewController.PopulateTileItems(refreshLargeIcons: true);
                 else
                 {
                     // Cached virtual rows may still point at icons removed
@@ -130,7 +130,7 @@ public partial class MainForm
                 _owner._listView.LargeImageList = _owner._largeIcons;
                 if (_owner.IsTileView)
                 {
-                    _owner.PopulateTileItems();
+                    _owner._tileViewController.PopulateTileItems(refreshLargeIcons: true);
                 }
                 else
                 {

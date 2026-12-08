@@ -33,6 +33,7 @@ public partial class MainForm
         private readonly MainForm _owner;
         private BrowserState State => _owner.State;
         private bool _isTileView;
+        private bool _refreshLargeIconsOnNextPopulate;
         private System.Windows.Forms.Timer? _populateTimer;
         private System.Windows.Forms.Timer? _deferredUniqueLoadTimer;
         private readonly Dictionary<string, List<ListViewItem>> _iconBindings = new(StringComparer.OrdinalIgnoreCase);
@@ -107,6 +108,7 @@ public partial class MainForm
         {
             if (_owner._listView == null) return;
             SyncModeFromContext();
+            bool wasTileView = _owner._listView.View == View.Tile;
 
             _owner._listView.BeginUpdate();
             try
@@ -116,6 +118,10 @@ public partial class MainForm
 
                 if (_isTileView)
                 {
+                    // Detail mode may have populated the large list by scaling
+                    // its small icons. Refresh visible entries after switching views.
+                    if (!wasTileView)
+                        _refreshLargeIconsOnNextPopulate = true;
                     CancelPopulation();
                     _owner._listView.VirtualMode = false;
                     _owner._listView.View = View.Tile;
@@ -125,6 +131,7 @@ public partial class MainForm
                 }
                 else
                 {
+                    _refreshLargeIconsOnNextPopulate = false;
                     CancelPopulation();
                     _owner._listView.View = View.Details;
                     _owner._listView.OwnerDraw = true;
@@ -170,6 +177,8 @@ public partial class MainForm
                     return;
                 }
 
+                _refreshLargeIconsOnNextPopulate = true;
+
                 _owner._listView.BeginUpdate();
                 try
                 {
@@ -190,6 +199,7 @@ public partial class MainForm
             }
             else
             {
+                _refreshLargeIconsOnNextPopulate = false;
                 bool alreadyDetailsVirtual =
                     _owner._listView.View == View.Details &&
                     _owner._listView.VirtualMode &&
@@ -233,9 +243,12 @@ public partial class MainForm
                 Math.Max(_owner.Scale(60), icon + _owner.Scale(24)));
         }
 
-        public void PopulateTileItems()
+        public void PopulateTileItems(bool refreshLargeIcons = false)
         {
             if (_owner._listView == null) return;
+
+            refreshLargeIcons |= _refreshLargeIconsOnNextPopulate;
+            _refreshLargeIconsOnNextPopulate = false;
 
             CancelPopulation();
             _owner._listView.VirtualMode = false;
@@ -250,7 +263,7 @@ public partial class MainForm
             if (total <= AsyncPopulateThreshold)
             {
                 AddTileBatch(0, total);
-                QueueIconsForVisibleItems(prioritize: true);
+                QueueIconsForVisibleItems(prioritize: true, refreshLargeIcons: refreshLargeIcons);
                 return;
             }
 
@@ -259,7 +272,7 @@ public partial class MainForm
             // rest via the populate timer.
             int firstBatch = Math.Min(BasicTileChunkSize, total);
             AddBasicTileBatch(0, firstBatch);
-            QueueIconsForVisibleItems(prioritize: true);
+            QueueIconsForVisibleItems(prioritize: true, refreshLargeIcons: refreshLargeIcons);
             _nextPopulateIndex = firstBatch;
             _isPopulating = true;
             _lastStatusTick = Environment.TickCount64;
@@ -356,7 +369,7 @@ public partial class MainForm
             return false;
         }
 
-        public void QueueIconsForVisibleItems(bool prioritize)
+        public void QueueIconsForVisibleItems(bool prioritize, bool refreshLargeIcons = false)
         {
             var lv = _owner._listView;
             if (!_isTileView || lv == null || lv.IsDisposed || !AppSettings.Current.ShowIcons || AppSettings.Current.UseEmojiIcons)
@@ -391,6 +404,9 @@ public partial class MainForm
             bool colored = settings.UseSystemIcons;
             bool preferHighQualityLarge = _owner.GetEffectiveIconSize() >= 64;
             bool changed = false;
+            var refreshedLargeKeys = refreshLargeIcons
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : null;
             for (int i = top; i < limit; i++)
             {
                 FileItem item = State.Items[i];
@@ -424,6 +440,16 @@ public partial class MainForm
                     string uniqueKey = item.FullPath;
                     if (_owner._smallIcons.Images.ContainsKey(uniqueKey))
                     {
+                        if (refreshLargeIcons && refreshedLargeKeys!.Add(uniqueKey))
+                        {
+                            _owner._iconLoadService?.QueueIconLoad(
+                                uniqueKey,
+                                item.IsDirectory,
+                                colored,
+                                prioritize: prioritize,
+                                forceReload: true);
+                        }
+
                         // Icon already loaded: attach it directly.
                         if (!string.Equals(lvi.ImageKey, uniqueKey, StringComparison.Ordinal))
                         {
@@ -445,6 +471,17 @@ public partial class MainForm
                 {
                     if (_owner._smallIcons.Images.ContainsKey(genericKey))
                     {
+                        if (refreshLargeIcons && refreshedLargeKeys!.Add(genericKey))
+                        {
+                            _owner._iconLoadService?.QueueIconLoad(
+                                genericKey,
+                                item.IsDirectory,
+                                colored,
+                                lookupPath: item.IsDirectory ? null : extLookup,
+                                prioritize: prioritize,
+                                forceReload: true);
+                        }
+
                         if (!string.Equals(lvi.ImageKey, genericKey, StringComparison.Ordinal))
                         {
                             lvi.ImageKey = genericKey;

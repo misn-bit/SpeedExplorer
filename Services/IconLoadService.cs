@@ -46,6 +46,7 @@ internal sealed class IconLoadService : IDisposable
         public bool IsDirectory;
         public bool Colored;
         public bool LowPriority;
+        public bool ForceReload;
     }
 
     private struct ReadyIcon
@@ -54,6 +55,7 @@ internal sealed class IconLoadService : IDisposable
         public string KeyOrPath;
         public Bitmap? SmallIcon;
         public Bitmap? LargeIcon;
+        public bool ForceReload;
     }
 
     public IconLoadService(
@@ -196,7 +198,7 @@ internal sealed class IconLoadService : IDisposable
         QueueIconLoad(key, isDirectory, colored, lowPriority: false, lookupPath: lookupPath);
     }
 
-    public void QueueIconLoad(string keyOrPath, bool isDirectory, bool colored, bool lowPriority = false, string? lookupPath = null, bool prioritize = false)
+    public void QueueIconLoad(string keyOrPath, bool isDirectory, bool colored, bool lowPriority = false, string? lookupPath = null, bool prioritize = false, bool forceReload = false)
     {
         if (string.IsNullOrWhiteSpace(keyOrPath))
             return;
@@ -227,7 +229,10 @@ internal sealed class IconLoadService : IDisposable
             {
                 // Work already queued for an older viewport can be promoted
                 // without waiting for the background queue to reach it.
-                if (!prioritize || !_prioritizedPending.Add(keyOrPath))
+                if (!prioritize)
+                    return;
+                bool alreadyPrioritized = !_prioritizedPending.Add(keyOrPath);
+                if (alreadyPrioritized && !forceReload)
                     return;
             }
             else if (prioritize)
@@ -243,7 +248,8 @@ internal sealed class IconLoadService : IDisposable
                 LookupPath = lookupPath,
                 IsDirectory = isDirectory,
                 Colored = colored,
-                LowPriority = effectiveLowPriority
+                LowPriority = effectiveLowPriority,
+                ForceReload = forceReload
             };
             _pending[keyOrPath] = req.RequestId;
         }
@@ -351,7 +357,10 @@ internal sealed class IconLoadService : IDisposable
 
                 Bitmap? smallIcon = null;
                 Bitmap? largeIcon = null;
+                // A tile-entry refresh must extract a true large source even if
+                // this request was originally queued while Details was active.
                 bool needLarge =
+                    req.ForceReload ||
                     (_shouldLoadLargeIcons?.Invoke() ?? true) ||
                     _largeIcons.ImageSize.Width > 48 ||
                     _smallIcons.ImageSize.Width > 48;
@@ -447,7 +456,8 @@ internal sealed class IconLoadService : IDisposable
                     Generation = req.Generation,
                     KeyOrPath = keyOrPath,
                     SmallIcon = smallIcon,
-                    LargeIcon = largeIcon
+                    LargeIcon = largeIcon,
+                    ForceReload = req.ForceReload
                 });
                 RequestFlushReady();
                 smallIcon = null;
@@ -524,8 +534,37 @@ internal sealed class IconLoadService : IDisposable
                     continue;
 
                 bool isUnique = ready.KeyOrPath.Contains("\\") || ready.KeyOrPath.Contains("/");
-                if (_smallIcons.Images.ContainsKey(ready.KeyOrPath))
+                bool isCached = _smallIcons.Images.ContainsKey(ready.KeyOrPath) ||
+                                _largeIcons.Images.ContainsKey(ready.KeyOrPath);
+                if (isCached)
                 {
+                    if (ready.ForceReload)
+                    {
+                        // Keep the existing indices stable: ListView items and
+                        // the paired small/large lists share those indices.
+                        int smallIndex = _smallIcons.Images.IndexOfKey(ready.KeyOrPath);
+                        int largeIndex = _largeIcons.Images.IndexOfKey(ready.KeyOrPath);
+                        if (smallIndex >= 0)
+                            _smallIcons.Images[smallIndex] = ready.SmallIcon;
+                        else
+                            _smallIcons.Images.Add(ready.KeyOrPath, ready.SmallIcon);
+
+                        if (largeIndex >= 0)
+                            _largeIcons.Images[largeIndex] = ready.LargeIcon;
+                        else
+                            _largeIcons.Images.Add(ready.KeyOrPath, ready.LargeIcon);
+
+                        ready.SmallIcon = null;
+                        ready.LargeIcon = null;
+                        anyAdded = true;
+                        if (_iconApplied != null)
+                        {
+                            appliedKeys ??= new List<string>(8);
+                            appliedKeys.Add(ready.KeyOrPath);
+                        }
+                        continue;
+                    }
+
                     if (!isUnique)
                         continue;
 
