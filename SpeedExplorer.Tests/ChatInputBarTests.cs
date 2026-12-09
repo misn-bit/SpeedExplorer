@@ -13,6 +13,7 @@ public class ChatInputBarTests
     private static ChatInputBar BuildBar(int width)
     {
         var bar = new ChatInputBar { Width = width, Height = 40 };
+        bar.CreateControl();
         bar.PerformLayout();
         return bar;
     }
@@ -64,10 +65,29 @@ public class ChatInputBarTests
     }
 
     [Fact]
+    public void Send_and_picker_sit_on_the_prompt_box_vertical_centre_line()
+    {
+        using var bar = BuildBar(1200);
+
+        int boxCentre = bar.Box.Top + bar.Box.Height / 2;
+        Assert.Equal(boxCentre, bar.Send.Top + bar.Send.Height / 2);
+        Assert.Equal(boxCentre, bar.ModelPicker.Top + bar.ModelPicker.Height / 2);
+    }
+
+    [Fact]
+    public void Model_picker_follows_the_send_button()
+    {
+        using var bar = BuildBar(1200);
+
+        Assert.True(bar.ModelPicker.Left > bar.Send.Right, "picker sits right of Send");
+        Assert.True(bar.ModelPicker.Right <= bar.Width, "picker stays inside the bar");
+    }
+
+    [Fact]
     public void No_two_items_overlap()
     {
         using var bar = BuildBar(900);
-        Control[] items = { bar.Status, bar.Clear, bar.Box, bar.Send };
+        Control[] items = { bar.Status, bar.Clear, bar.Box, bar.Send, bar.ModelPicker };
 
         for (int i = 0; i < items.Length; i++)
         for (int j = i + 1; j < items.Length; j++)

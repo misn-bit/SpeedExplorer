@@ -5,6 +5,7 @@ using System.Windows.Forms;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading;
+using System.Linq;
 
 namespace SpeedExplorer;
 
@@ -49,6 +50,7 @@ public sealed class ChatInputBar : Panel
     public Button Clear { get; }
     public LlmInputTextBox Box { get; }
     public Button Send { get; }
+    public LlmModelPickerCombo ModelPicker { get; }
 
     public ChatInputBar()
     {
@@ -64,16 +66,22 @@ public sealed class ChatInputBar : Panel
             AutoEllipsis = true
         };
 
+        // Deliberately looks like a button rather than an icon in the text: it destroys the
+        // transcript, so it should read as an affordance and not as decoration.
         Clear = new Button
         {
             Text = "\U0001F5D1",
+            Font = new Font("Segoe UI Symbol", 11f, FontStyle.Regular),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.Transparent,
-            ForeColor = Color.Gray,
+            BackColor = Color.FromArgb(72, 72, 78),
+            ForeColor = Color.FromArgb(230, 230, 230),
             Cursor = Cursors.Hand,
             TextAlign = ContentAlignment.MiddleCenter
         };
-        Clear.FlatAppearance.BorderSize = 0;
+        Clear.FlatAppearance.BorderSize = 1;
+        Clear.FlatAppearance.BorderColor = Color.FromArgb(120, 120, 128);
+        Clear.FlatAppearance.MouseOverBackColor = Color.FromArgb(96, 96, 104);
+        Clear.FlatAppearance.MouseDownBackColor = Color.FromArgb(58, 58, 64);
 
         Box = new LlmInputTextBox
         {
@@ -93,8 +101,16 @@ public sealed class ChatInputBar : Panel
         };
         Send.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
 
+        ModelPicker = new LlmModelPickerCombo
+        {
+            BackColor = Color.FromArgb(50, 50, 50),
+            ForeColor = Color.LightGray
+        };
+        new ToolTip().SetToolTip(ModelPicker, Localization.T("model_picker_hint"));
+
         Controls.Add(Box);
         Controls.Add(Send);
+        Controls.Add(ModelPicker);
         Controls.Add(Clear);
         Controls.Add(Status);
 
@@ -126,20 +142,43 @@ public sealed class ChatInputBar : Panel
         Status.SetBounds(x, y, statusWidth, rowHeight);
         x += statusWidth + Scale(2);
 
-        int clearWidth = Scale(28);
-        Clear.SetBounds(x, y + (rowHeight - Scale(22)) / 2, clearWidth, Scale(22));
+        // Everything is centred on one line. Centring each control with
+        // (rowHeight - height) / 2 instead rounds differently per height (an odd difference
+        // truncates toward zero), which left Send 1px above the prompt box.
+        int rowCenterY = y + rowHeight / 2;
+        int Centered(int height) => rowCenterY - height / 2;
+
+        // Some controls refuse the height they are given (a ComboBox has a minimum of its own),
+        // so the centre is computed from the height they actually accepted.
+        void PlaceCentered(Control control, int left, int width, int height)
+        {
+            control.SetBounds(left, 0, width, height);
+            control.SetBounds(left, Centered(control.Height), width, control.Height);
+        }
+
+        int clearWidth = Scale(34);
+        int controlHeight = Scale(26);
+        PlaceCentered(Clear, x, clearWidth, controlHeight);
         x += clearWidth + Scale(6);
 
-        // Middle/right: prompt box + Send, with the tail of the bar left empty. The upper clamp
-        // bound is raised to the minimum so a very narrow bar degrades instead of throwing.
+        // Middle/right: prompt box, Send and the model picker, with the tail of the bar left
+        // empty. The upper clamp bound is raised to the minimum so a very narrow bar degrades
+        // instead of throwing.
         int sendWidth = Scale(64);
-        int available = Width - x - pad - sendWidth - Scale(6);
+        int pickerWidth = Scale(190);
+        int gap = Scale(6);
+        int fixedRight = sendWidth + pickerWidth + gap * 2;
+        int available = Width - x - pad - fixedRight;
         int minBoxWidth = Scale(200);
         int boxWidth = Math.Clamp(available * BoxSharePercent / 100, minBoxWidth, Math.Max(minBoxWidth, available));
-        // A single-line TextBox reports its font-driven height back, so centre it in the row and
-        // match Send to that height instead of leaving the two edges uneven.
-        Box.SetBounds(x, y + (rowHeight - Box.Height) / 2, boxWidth, rowHeight);
-        Send.SetBounds(x + boxWidth + Scale(6), y, sendWidth, Math.Max(Box.Height, Scale(24)));
+
+        // A single-line TextBox reports its font-driven height back, so centre the row contents
+        // on that height: Send used to sit at the top of the row and read as 1px too high.
+        int boxHeight = Math.Max(Box.Height, Scale(24));
+        Box.SetBounds(x, Centered(boxHeight), boxWidth, boxHeight);
+        int afterBox = x + boxWidth + gap;
+        PlaceCentered(Send, afterBox, sendWidth, controlHeight);
+        PlaceCentered(ModelPicker, afterBox + sendWidth + gap, pickerWidth, controlHeight);
     }
 
     /// <summary>
@@ -161,6 +200,7 @@ public class LlmChatPanel : Panel
 {
     private readonly LlmInputTextBox _inputBox;
     private readonly Button _sendButton;
+    private readonly LlmModelPickerCombo _modelPicker;
     private string _sendButtonDefaultText = "";
     private readonly Label _statusLabel;
     private readonly LlmService _llmService;
@@ -267,12 +307,19 @@ public class LlmChatPanel : Panel
         _clearHistoryBtn = _inputPanel.Clear;
         _inputBox = _inputPanel.Box;
         _sendButton = _inputPanel.Send;
+        _modelPicker = _inputPanel.ModelPicker;
 
         _clearHistoryBtn.Click += (sender, e) => ClearHistory();
         new ToolTip().SetToolTip(_clearHistoryBtn, Localization.T("ai_clear_history"));
 
         _sendButton.Click += SendButton_Click;
         _sendButtonDefaultText = _sendButton.Text;
+
+        // Show the saved model straight away (from the persisted catalog, no network) and fill
+        // the full list the first time the dropdown is opened.
+        _modelPicker.SetGroups(Array.Empty<(string, IReadOnlyList<LlmModelInfo>)>(), AppSettings.Current.LlmModelName);
+        _modelPicker.ModelSelected += OnModelPicked;
+        _modelPicker.DropDown += (s, e) => _ = RefreshModelPickerAsync();
 
         _inputBox.KeyDown += InputBox_KeyDown;
         _inputBox.MouseDown += (src, e) => _allowExpandOnFocus = true;
@@ -631,6 +678,68 @@ public class LlmChatPanel : Panel
                 _requestCts = null;
             Interlocked.Exchange(ref _sendInProgress, 0);
         }
+    }
+
+    // ─── Model picker ───────────────────────────────────────────────
+    //
+    // Same effect as the Settings model dropdown - it writes the main model - but it lists both
+    // local providers at once, so switching models does not mean opening Settings and flipping
+    // the provider dropdown first.
+
+    private DateTime _modelPickerFetchedUtc = DateTime.MinValue;
+    private bool _modelPickerBusy;
+
+    private async Task RefreshModelPickerAsync(bool forceRefresh = false)
+    {
+        if (_modelPickerBusy)
+            return;
+
+        // Cached catalogs answer instantly; the network pass runs when the user actually opens
+        // the list (or when the cache is empty).
+        bool stale = forceRefresh || (DateTime.UtcNow - _modelPickerFetchedUtc).TotalSeconds > 30;
+        if (!stale)
+            return;
+
+        _modelPickerBusy = true;
+        try
+        {
+            string url = AppSettings.Current.LlmApiUrl;
+            var lmStudio = await _llmService.GetModelCatalogAsync(url, LlmProviders.LmStudio, forceRefresh);
+            var llamaCpp = await _llmService.GetModelCatalogAsync(url, LlmProviders.LlamaCpp, forceRefresh);
+
+            var groups = new (string Provider, IReadOnlyList<LlmModelInfo> Models)[]
+            {
+                (LlmProviders.LmStudio, lmStudio.AvailableModels),
+                (LlmProviders.LlamaCpp, llamaCpp.AvailableModels)
+            };
+
+            _modelPickerFetchedUtc = DateTime.UtcNow;
+            _modelPicker.RememberProviders(groups);
+            _modelPicker.SetGroups(groups, AppSettings.Current.LlmModelName);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(TruncateStatus(ex.Message), Color.Orange);
+        }
+        finally
+        {
+            _modelPickerBusy = false;
+        }
+    }
+
+    private void OnModelPicked(string modelId, string provider)
+    {
+        var settings = AppSettings.Current;
+        settings.LlmModelName = modelId;
+        settings.SetLlmDefaultsForProvider(provider, modelId, settings.OcrModelName);
+        settings.Save();
+
+        // The group is shown when the model lives on a different server than the active provider,
+        // since that is the one thing the picker cannot reconcile for the user.
+        SetStatus(string.Equals(provider, settings.LlmProvider, StringComparison.OrdinalIgnoreCase)
+                ? modelId
+                : $"{modelId} ({provider})",
+            Color.Cyan);
     }
 
     private void SetStatus(string text, Color color)
