@@ -17,7 +17,7 @@ public partial class MainForm
     void ISelectionOpenHost.ObserveTask(Task task, string source) => ObserveTask(task, source);
     Task ISelectionOpenHost.NavigateTo(string path) => NavigateTo(path);
     void ISelectionOpenHost.OpenShellPath(string path) => OpenShellPath(path);
-    bool ISelectionOpenHost.TryOpenImageViewerForImagePath(string imagePath, IEnumerable<string> preferredImagePool)
+    bool ISelectionOpenHost.TryOpenImageViewerForImagePath(string imagePath, IEnumerable<string>? preferredImagePool)
         => TryOpenImageViewerForImagePath(imagePath, preferredImagePool);
 
     /// <summary>
