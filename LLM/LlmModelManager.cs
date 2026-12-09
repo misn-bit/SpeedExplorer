@@ -202,6 +202,27 @@ public class LlmModelManager
         return new LlmModelCatalog { AvailableModels = list };
     }
 
+    // Conventional endpoints the settings page rewrites to when the provider is switched.
+    public const string DefaultLmStudioEndpoint = "http://localhost:1234/v1/chat/completions";
+    public const string DefaultLlamaCppEndpoint = "http://localhost:8080/v1/chat/completions";
+
+    /// <summary>
+    /// The endpoint a given provider should be probed at. Settings hold ONE url that follows the
+    /// selected provider, so the other server has to be guessed - with the conventional port the
+    /// settings page itself substitutes on a provider switch. Probing both providers at the active
+    /// provider's url instead makes one server answer for both labels: every model appears twice
+    /// under two headings, or the second heading is missing entirely. A wrong guess here costs
+    /// nothing but an empty group.
+    /// </summary>
+    public static string GetEndpointForProvider(string provider, string activeProvider, string activeApiUrl)
+    {
+        bool sameProviderKind = LlmProviders.IsLlamaCpp(provider) == LlmProviders.IsLlamaCpp(activeProvider);
+        if (sameProviderKind)
+            return activeApiUrl;
+
+        return LlmProviders.IsLlamaCpp(provider) ? DefaultLlamaCppEndpoint : DefaultLmStudioEndpoint;
+    }
+
     private static string BuildCatalogCacheKey(string provider, string baseUrl) =>
         $"{provider.Trim().ToLowerInvariant()}|{baseUrl.TrimEnd('/').ToLowerInvariant()}";
 

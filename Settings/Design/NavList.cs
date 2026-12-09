@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Text;
-using System.Linq;
 
 namespace SpeedExplorer.Design;
 
@@ -23,7 +21,7 @@ internal sealed class NavList : Control
         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
         TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
 
-    private static readonly string IconFamily = PickIconFamily();
+    private static readonly string IconFamily = GlyphFonts.Family;
 
     private readonly List<(string Text, string Glyph)> _items = [];
     private readonly ToolTip _toolTip = new();
@@ -244,9 +242,4 @@ internal sealed class NavList : Control
         base.Dispose(disposing);
     }
 
-    private static string PickIconFamily()
-    {
-        using var fonts = new InstalledFontCollection();
-        return fonts.Families.Any(f => f.Name == "Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
-    }
 }

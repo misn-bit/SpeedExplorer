@@ -50,7 +50,7 @@ public sealed class ChatInputBar : Panel
     public Button Clear { get; }
     public LlmInputTextBox Box { get; }
     public Button Send { get; }
-    public LlmModelPickerCombo ModelPicker { get; }
+    public LlmModelPickerButton ModelPicker { get; }
 
     public ChatInputBar()
     {
@@ -66,22 +66,23 @@ public sealed class ChatInputBar : Panel
             AutoEllipsis = true
         };
 
-        // Deliberately looks like a button rather than an icon in the text: it destroys the
-        // transcript, so it should read as an affordance and not as decoration.
+        // Darker than the bar with only a slightly brighter edge, so it reads as a recessed
+        // button instead of a bright chip. The glyph comes from the icon font already used by
+        // the settings sidebar: an emoji renders as a thin outline and is unreadable at 26px.
         Clear = new Button
         {
-            Text = "\U0001F5D1",
-            Font = new Font("Segoe UI Symbol", 11f, FontStyle.Regular),
+            Text = GlyphFonts.TrashGlyph,
+            Font = new Font(GlyphFonts.Family, 12f, FontStyle.Regular),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(72, 72, 78),
-            ForeColor = Color.FromArgb(230, 230, 230),
+            BackColor = Color.FromArgb(28, 28, 28),
+            ForeColor = Color.FromArgb(200, 200, 200),
             Cursor = Cursors.Hand,
             TextAlign = ContentAlignment.MiddleCenter
         };
         Clear.FlatAppearance.BorderSize = 1;
-        Clear.FlatAppearance.BorderColor = Color.FromArgb(120, 120, 128);
-        Clear.FlatAppearance.MouseOverBackColor = Color.FromArgb(96, 96, 104);
-        Clear.FlatAppearance.MouseDownBackColor = Color.FromArgb(58, 58, 64);
+        Clear.FlatAppearance.BorderColor = Color.FromArgb(78, 78, 78);
+        Clear.FlatAppearance.MouseOverBackColor = Color.FromArgb(44, 44, 44);
+        Clear.FlatAppearance.MouseDownBackColor = Color.FromArgb(20, 20, 20);
 
         Box = new LlmInputTextBox
         {
@@ -101,11 +102,7 @@ public sealed class ChatInputBar : Panel
         };
         Send.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
 
-        ModelPicker = new LlmModelPickerCombo
-        {
-            BackColor = Color.FromArgb(50, 50, 50),
-            ForeColor = Color.LightGray
-        };
+        ModelPicker = new LlmModelPickerButton();
         new ToolTip().SetToolTip(ModelPicker, Localization.T("model_picker_hint"));
 
         Controls.Add(Box);
@@ -200,7 +197,7 @@ public class LlmChatPanel : Panel
 {
     private readonly LlmInputTextBox _inputBox;
     private readonly Button _sendButton;
-    private readonly LlmModelPickerCombo _modelPicker;
+    private readonly LlmModelPickerButton _modelPicker;
     private string _sendButtonDefaultText = "";
     private readonly Label _statusLabel;
     private readonly LlmService _llmService;
@@ -315,11 +312,11 @@ public class LlmChatPanel : Panel
         _sendButton.Click += SendButton_Click;
         _sendButtonDefaultText = _sendButton.Text;
 
-        // Show the saved model straight away (from the persisted catalog, no network) and fill
-        // the full list the first time the dropdown is opened.
-        _modelPicker.SetGroups(Array.Empty<(string, IReadOnlyList<LlmModelInfo>)>(), AppSettings.Current.LlmModelName);
+        // Seeded from the persisted catalogs, so the button shows the current model and the menu
+        // has something in it before any network call. Clicks refresh in the background.
+        PopulateModelPickerFromCache();
         _modelPicker.ModelSelected += OnModelPicked;
-        _modelPicker.DropDown += (s, e) => _ = RefreshModelPickerAsync();
+        _modelPicker.RefreshOnOpen = () => RefreshModelPickerAsync();
 
         _inputBox.KeyDown += InputBox_KeyDown;
         _inputBox.MouseDown += (src, e) => _allowExpandOnFocus = true;
@@ -694,28 +691,26 @@ public class LlmChatPanel : Panel
         if (_modelPickerBusy)
             return;
 
-        // Cached catalogs answer instantly; the network pass runs when the user actually opens
-        // the list (or when the cache is empty).
-        bool stale = forceRefresh || (DateTime.UtcNow - _modelPickerFetchedUtc).TotalSeconds > 30;
-        if (!stale)
+        // The persisted catalogs answer instantly; the network pass is bounded, because the
+        // catalog client has no timeout of its own and a server that accepts but never answers
+        // would otherwise pin the fetch lock and every later attempt with it.
+        if (!forceRefresh && (DateTime.UtcNow - _modelPickerFetchedUtc).TotalSeconds <= 30)
             return;
 
         _modelPickerBusy = true;
         try
         {
-            string url = AppSettings.Current.LlmApiUrl;
-            var lmStudio = await _llmService.GetModelCatalogAsync(url, LlmProviders.LmStudio, forceRefresh);
-            var llamaCpp = await _llmService.GetModelCatalogAsync(url, LlmProviders.LlamaCpp, forceRefresh);
-
-            var groups = new (string Provider, IReadOnlyList<LlmModelInfo> Models)[]
-            {
-                (LlmProviders.LmStudio, lmStudio.AvailableModels),
-                (LlmProviders.LlamaCpp, llamaCpp.AvailableModels)
-            };
-
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var lmStudio = await _llmService.GetModelCatalogAsync(
+                EndpointFor(LlmProviders.LmStudio), LlmProviders.LmStudio, forceRefresh, timeout.Token);
+            var llamaCpp = await _llmService.GetModelCatalogAsync(
+                EndpointFor(LlmProviders.LlamaCpp), LlmProviders.LlamaCpp, forceRefresh, timeout.Token);
+            ApplyModelGroups(BuildModelGroups(lmStudio, llamaCpp));
             _modelPickerFetchedUtc = DateTime.UtcNow;
-            _modelPicker.RememberProviders(groups);
-            _modelPicker.SetGroups(groups, AppSettings.Current.LlmModelName);
+        }
+        catch (OperationCanceledException)
+        {
+            // Timed out: the last known list stays, which is still better than none.
         }
         catch (Exception ex)
         {
@@ -725,6 +720,53 @@ public class LlmChatPanel : Panel
         {
             _modelPickerBusy = false;
         }
+    }
+
+    /// <summary>
+    /// Endpoint each provider is read from: the configured url for the active one, the
+    /// conventional port for the other. See <see cref="LlmModelManager.GetEndpointForProvider"/>.
+    /// </summary>
+    private static string EndpointFor(string provider)
+    {
+        var settings = AppSettings.Current;
+        return LlmModelManager.GetEndpointForProvider(provider, settings.LlmProvider, settings.LlmApiUrl);
+    }
+
+    /// <summary>Persisted catalogs, no network: seeds the picker at startup.</summary>
+    private void PopulateModelPickerFromCache() => ApplyModelGroups(BuildModelGroups());
+
+    /// <summary>
+    /// One group per provider, each read from that provider's own endpoint, with a model listed
+    /// once even when both servers happen to serve the same id.
+    /// </summary>
+    private static (string Provider, IReadOnlyList<LlmModelInfo> Models)[] BuildModelGroups(
+        LlmModelCatalog? lmStudio = null, LlmModelCatalog? llamaCpp = null)
+    {
+        lmStudio ??= LlmModelManager.GetCachedCatalog(EndpointFor(LlmProviders.LmStudio), LlmProviders.LmStudio);
+        llamaCpp ??= LlmModelManager.GetCachedCatalog(EndpointFor(LlmProviders.LlamaCpp), LlmProviders.LlamaCpp);
+
+        var studioModels = Dedupe(lmStudio.AvailableModels);
+        var alreadyListed = new HashSet<string>(studioModels.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
+        var cppModels = llamaCpp.AvailableModels.Where(m => !alreadyListed.Contains(m.Id)).ToList();
+
+        return new (string, IReadOnlyList<LlmModelInfo>)[]
+        {
+            (LlmProviders.LmStudio, studioModels),
+            (LlmProviders.LlamaCpp, cppModels)
+        };
+    }
+
+    private static List<LlmModelInfo> Dedupe(IEnumerable<LlmModelInfo> models) =>
+        models.GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(m => m.IsLoaded).First())
+            .OrderByDescending(m => m.IsLoaded)
+            .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private void ApplyModelGroups((string Provider, IReadOnlyList<LlmModelInfo> Models)[] groups)
+    {
+        _modelPicker.RememberProviders(groups);
+        _modelPicker.SetGroups(groups, AppSettings.Current.LlmModelName);
     }
 
     private void OnModelPicked(string modelId, string provider)
