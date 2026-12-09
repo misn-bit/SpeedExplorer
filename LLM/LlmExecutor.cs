@@ -1331,14 +1331,22 @@ public class LlmExecutor
     /// <summary>
     /// Resolves a path that can be relative or absolute.
     /// </summary>
-    private string ResolvePath(string? path)
+    private string ResolvePath(string? path) => ResolveAgentPath(path, _baseDirectory);
+
+    /// <summary>
+    /// Resolves a path the way the agent means it, against a base directory. Public because the
+    /// transcript resolves the paths an agent message mentions with exactly these rules: a mention
+    /// written relative to the run's folder has to keep meaning that folder after the browser has
+    /// navigated somewhere else.
+    /// </summary>
+    public static string ResolveAgentPath(string? path, string baseDirectory)
     {
         if (string.IsNullOrEmpty(path))
-            return _baseDirectory;
+            return baseDirectory;
 
         string trimmed = path.Trim();
         if (trimmed == "~" || trimmed == "." || trimmed == "./" || trimmed == ".\\")
-            return _baseDirectory;
+            return baseDirectory;
 
         if (trimmed.StartsWith("~/", StringComparison.Ordinal) || trimmed.StartsWith("~\\", StringComparison.Ordinal))
             trimmed = "." + trimmed.Substring(1);
@@ -1357,7 +1365,7 @@ public class LlmExecutor
             return Path.GetFullPath(trimmed);
 
         // Relative path (./Folder, Folder, ..\Folder)
-        return Path.GetFullPath(Path.Combine(_baseDirectory, trimmed));
+        return Path.GetFullPath(Path.Combine(baseDirectory, trimmed));
     }
 
     private bool IsWithinBaseDirectory(string path)

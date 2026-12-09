@@ -61,6 +61,7 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("4. When the request is satisfied, return commands:[] and your final reply in 'message'.");
         sb.AppendLine("5. Do not invent flags or fields (no 'plan', 'is_done', 'context_policy').");
         sb.AppendLine("6. Images: 'read' cannot show image pixels - use 'read_image'. Each read_image is one vision call, so ask at most a couple per loop and make the 'question' specific.");
+        sb.AppendLine("7. In your final reply, wrap every file or folder path you mention in single backticks, one path per pair, with nothing else inside them: `reports/q3.pdf`. The app turns those into links to the real item, and a path written any other way stays as plain text.");
 
         return sb.ToString();
     }

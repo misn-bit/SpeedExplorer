@@ -193,7 +193,7 @@ public sealed class ChatInputBar : Panel
 /// messages ("You" prompts and the agent's final reply); live loop progress
 /// goes to the small status label instead.
 /// </summary>
-public class LlmChatPanel : Panel
+public partial class LlmChatPanel : Panel
 {
     private readonly LlmInputTextBox _inputBox;
     private readonly Button _sendButton;
@@ -294,6 +294,7 @@ public class LlmChatPanel : Panel
             Font = new Font("Segoe UI", 10),
             ScrollBars = RichTextBoxScrollBars.Vertical
         };
+        WireHistoryMouse();
         _historyContainer.Controls.Add(_historyBox);
         this.Controls.Add(_historyContainer);
 
@@ -447,11 +448,16 @@ public class LlmChatPanel : Panel
     private void ClearHistory()
     {
         _historyBox.Clear();
+        _transcriptMentions.Clear();
         _statusLabel.Text = "Agent";
         _statusLabel.ForeColor = Color.Gray;
     }
 
-    private void AppendMessage(string role, string text, Color color)
+    /// <param name="scanForMentions">
+    /// Turn paths named in the body into links. Only agent prose is worth scanning: your own prompt
+    /// and error lines are not going to send you anywhere.
+    /// </param>
+    private void AppendMessage(string role, string text, Color color, bool scanForMentions = false)
     {
         if (_historyBox.IsDisposed) return;
         if (_historyBox.InvokeRequired)
@@ -470,7 +476,17 @@ public class LlmChatPanel : Panel
 
         _historyBox.SelectionColor = Color.LightGray;
         _historyBox.SelectionFont = _historyBox.Font;
-        _historyBox.AppendText($"{text}\n\n");
+        int bodyStart = _historyBox.TextLength;
+        _historyBox.AppendText(text);
+
+        if (scanForMentions)
+            AppendMentions(text, bodyStart);
+
+        _historyBox.SelectionStart = _historyBox.TextLength;
+        _historyBox.SelectionLength = 0;
+        _historyBox.SelectionColor = Color.LightGray;
+        _historyBox.SelectionFont = _historyBox.Font;
+        _historyBox.AppendText("\n\n");
         _historyBox.ScrollToCaret();
     }
 
@@ -859,7 +875,7 @@ public class LlmChatPanel : Panel
                 : $"Task stopped: {_llmService.LastAgentRunReport?.StopReason}")
             : _llmService.LastAgentFinalResponse;
 
-        AppendMessage("Agent", finalMessage, Color.LightGreen);
+        AppendMessage("Agent", finalMessage, Color.LightGreen, scanForMentions: true);
 
         bool completed = _llmService.LastAgentRunReport?.Completed == true;
         SetStatus(completed ? "Agent" : $"Stopped: {TruncateStatus(_llmService.LastAgentRunReport?.StopReason ?? "")}",

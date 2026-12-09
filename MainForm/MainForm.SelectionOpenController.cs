@@ -20,6 +20,14 @@ public partial class MainForm
     bool ISelectionOpenHost.TryOpenImageViewerForImagePath(string imagePath, IEnumerable<string> preferredImagePool)
         => TryOpenImageViewerForImagePath(imagePath, preferredImagePool);
 
+    /// <summary>
+    /// Opens a path named in an agent message. <paramref name="openFile"/> is the Ctrl+click case;
+    /// without it the containing folder is opened instead, which is the action that cannot
+    /// surprise anyone.
+    /// </summary>
+    internal void OpenMention(string path, bool openFile)
+        => _selectionOpenController.OpenMention(path, openFile);
+
     private sealed class SelectionOpenController
     {
         private readonly ISelectionOpenHost _host;
@@ -107,6 +115,55 @@ public partial class MainForm
                 return _host.FileListView;
 
             return null;
+        }
+
+        /// <summary>
+        /// Opens something the agent named in chat. Deliberately more timid than
+        /// <see cref="OpenSelectedItem"/>: a mention is a path in prose, which may be stale, so
+        /// nothing here guesses at a viewer - the folder is the safe landing spot, and opening the
+        /// file itself is what Ctrl+click is for.
+        /// </summary>
+        public void OpenMention(string path, bool openFile)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+
+            if (!openFile || Directory.Exists(path))
+            {
+                if (Directory.Exists(path))
+                {
+                    _host.ObserveTask(_host.NavigateTo(path), "Mention.OpenFolder");
+                    return;
+                }
+
+                string? parent = Path.GetDirectoryName(path);
+                if (string.IsNullOrEmpty(parent))
+                    return;
+
+                _host.ObserveTask(_host.NavigateTo(parent), "Mention.OpenParentFolder");
+                return;
+            }
+
+            if (!File.Exists(path))
+                return;
+
+            if (FileSystemService.IsImageFile(path) && AppSettings.Current.UseBuiltInImageViewer)
+            {
+                // No preferred pool: the mention may point at an image that is not in the list
+                // view at all, so the viewer falls back to the folder the image lives in.
+                if (_host.TryOpenImageViewerForImagePath(path, null))
+                    return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" });
+            }
+            catch (Exception)
+            {
+                // The same silence as the rest of the shell-open paths: a failed mention is not
+                // worth a modal over the chat.
+            }
         }
 
         public void OpenSelectedItem()

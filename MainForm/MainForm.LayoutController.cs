@@ -536,7 +536,9 @@ public partial class MainForm
                 GetCurrentDirectory = () => State.CurrentPath,
                 GetOwnerHandle = () => _owner.Handle,
                 // Debounce AI-triggered refresh together with watcher events to avoid refresh storms.
-                OnOperationsComplete = () => _owner.RequestWatcherRefresh()
+                OnOperationsComplete = () => _owner.RequestWatcherRefresh(),
+                OpenMentionFolder = path => _owner.OpenMention(path, openFile: false),
+                OpenMentionFile = path => _owner.OpenMention(path, openFile: true)
             };
             void InvalidateListAfterChatLayoutChange()
             {
