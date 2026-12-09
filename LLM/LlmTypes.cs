@@ -22,16 +22,29 @@ public struct LlmImageStats
     public long Bytes;
 }
 
-public enum LlmTaskKind
+/// <summary>
+/// Which settings slot a model choice is read from and written back to.
+/// <see cref="Main"/> is the single model that does all work by default (agent, chat,
+/// batch, translation and - unless an OCR model is configured - image reading).
+/// <see cref="Ocr"/> is the optional dedicated vision model used only for reading
+/// text/images when the user has explicitly set one.
+/// </summary>
+public enum LlmModelPurpose
 {
-    Text,
-    Vision
+    Main,
+    Ocr
 }
 
-public enum LlmUsageKind
+/// <summary>
+/// Whether a model is known (from the provider catalog) to accept images.
+/// Unknown is the common case for local servers that don't report capabilities;
+/// callers treat it as "try it and see" rather than as a refusal.
+/// </summary>
+public enum VisionSupport
 {
-    Assistant,
-    Batch
+    Unknown,
+    Yes,
+    No
 }
 
 public sealed class LlmModelInfo
@@ -115,6 +128,7 @@ public class LlmCommand
     public int? MaxSize { get; set; }       // For search/search_tags: maximum file size in bytes
     public string? Ext { get; set; }        // For search: filter results by extension (e.g. ".txt" or "txt")
     public string? Query { get; set; }      // For grep: literal case-insensitive substring to search file contents
+    public string? Question { get; set; }   // For read_image: what to look for in the image (optional free-form question)
     public int? MaxDepth { get; set; }      // For search/grep: max folder depth below root (1 = files in root only)
     public string? Exclude { get; set; }    // For search/grep: comma-separated directory names to skip (e.g. "bin,obj,.git")
     public bool IgnoreCase { get; set; } = true; // For grep

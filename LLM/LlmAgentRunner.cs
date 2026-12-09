@@ -37,6 +37,29 @@ namespace SpeedExplorer;
 public class LlmAgentRunner
 {
     private readonly LlmModelManager _modelManager;
+    private readonly LlmAgentImageReader _imageReader;
+
+    /// <summary>Most images worth reading in one loop. Each read is a full vision call.</summary>
+    private const int MaxImageReadsPerLoop = 3;
+
+    /// <summary>Hard cap on feedback ITEMS in one loop (independent of their size).</summary>
+    private const int MaxFeedbackItems = 10;
+
+    /// <summary>
+    /// Slack above the producer's per-result cap in <see cref="CompactFeedbackItem"/>. Exists so
+    /// the safety net can never be the thing that truncates a result the executor emitted whole.
+    /// </summary>
+    private const int SafetyNetChars = 2000;
+
+    /// <summary>
+    /// Char budget for one loop's feedback message. Sized so a single maximum-size tool result
+    /// (24k chars, ~6k tokens) plus the write summaries around it fits without clipping; a
+    /// second full-size result in the same batch is what starts the truncation note.
+    /// </summary>
+    private const int FeedbackBudgetChars = LlmExecutor.MaxToolResultChars;
+
+    /// <summary>Extra headroom for loops that also read images (one short report per image).</summary>
+    private const int FeedbackBudgetCharsWithImages = 8000;
 
     public string LastAgentFinalResponse { get; private set; } = "";
     public LlmAgentRunReport? LastAgentRunReport { get; private set; }
@@ -44,6 +67,7 @@ public class LlmAgentRunner
     public LlmAgentRunner(LlmModelManager modelManager)
     {
         _modelManager = modelManager;
+        _imageReader = new LlmAgentImageReader(modelManager);
     }
 
     public async Task<List<FileOperation>> RunAgenticTaskAsync(
@@ -83,7 +107,14 @@ public class LlmAgentRunner
         // system prefix stays cacheable).
         const int maxVerbatimTurns = 16; // assistant + user feedback pairs kept verbatim
 
+        // Second, size-based bound on the same history. Turn counting alone is not enough now
+        // that one loop's feedback can legally carry a 24k-char tool result: 16 fat turns would
+        // dwarf the context window, while 16 thin turns are trivial. Dropping the oldest pair
+        // keeps the newest evidence (what the agent last saw) intact.
+        const int maxVerbatimFeedbackChars = 96000; // ~24k tokens of verbatim tool output
+
         var conversation = new List<ConvEntry>(); // real message-shaped turns (bounded, append-only)
+        int verbatimFeedbackChars = 0; // total chars of the kept feedback turns
         var turnSummaries = new List<string>(); // per-assistant-turn loop summary (bounded)
         var digestHistory = new Queue<string>(); // older summaries (bounded)
         bool contextSent = false; // has a [Context refresh] message been appended yet?
@@ -260,30 +291,65 @@ public class LlmAgentRunner
                 break;
             }
 
+            // Vision commands (read_image) leave the text-only executor: they need their own
+            // multimodal request. Running them first lets a batch that reads images and then
+            // moves them act on what the vision pass reported.
+            var imageCommands = commandsToExecute
+                .Where(c => string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var textCommands = commandsToExecute
+                .Where(c => !string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var imageFeedback = new List<string>();
+
+            if (imageCommands.Count > 0)
+            {
+                int read = Math.Min(imageCommands.Count, MaxImageReadsPerLoop);
+                progress?.Report($"🖼️ Reading {read} image(s) with the vision model...");
+                imageFeedback = await ReadImagesAsync(imageCommands.Take(read).ToList(), executor, requestUrl, model, cancellationToken);
+                if (imageCommands.Count > read)
+                {
+                    imageFeedback.Add($"[read_image] Only {read} of {imageCommands.Count} requested images were read this loop (vision calls are expensive). Call read_image again for the rest.");
+                }
+            }
+
             // Execute commands.
             int readOnlyCount = commandsToExecute.Count(c => IsReadOnlyAgentCommand(c.Cmd));
             totalCommands += commandsToExecute.Count;
             totalReadOnlyCommands += readOnlyCount;
             totalWriteCommands += commandsToExecute.Count - readOnlyCount;
 
-            progress?.Report($"⚙️ Executing {commandsToExecute.Count} command(s)...");
-            // Command execution is synchronous disk work (directory walks, grep reads,
-            // writes, tag persistence). Run it off the UI thread so a large tree or a
-            // slow scan stays a slow loop instead of a frozen window. The executor is
-            // per-run and only touched from this loop, so no extra locking is needed.
-            var (feedbackList, ops) = await Task.Run(() => executor.ExecuteAgenticCommands(commandsToExecute));
-            allOps.AddRange(ops);
+            List<string> feedbackList = new List<string>(imageFeedback);
+            int opRecordCount = 0;
 
-            bool anyWrite = commandsToExecute.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
+            if (textCommands.Count > 0)
+            {
+                progress?.Report($"⚙️ Executing {textCommands.Count} command(s)...");
+                // Command execution is synchronous disk work (directory walks, grep reads,
+                // writes, tag persistence). Run it off the UI thread so a large tree or a
+                // slow scan stays a slow loop instead of a frozen window. The executor is
+                // per-run and only touched from this loop, so no extra locking is needed.
+                var (executorFeedback, ops) = await Task.Run(() => executor.ExecuteAgenticCommands(textCommands));
+                allOps.AddRange(ops);
+                opRecordCount = ops.Count;
+                feedbackList.AddRange(executorFeedback);
+            }
+
+            bool anyWrite = textCommands.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
             if (anyWrite)
                 snapshotDirty = true;
 
-            string feedback = BuildAgentFeedbackForHistory(feedbackList);
             string loopSummary = SummarizeCommands(commandsToExecute);
 
-            runNotes.Add($"Loop {loopCount}: {loopSummary} ({ops.Count} op record(s))");
+            runNotes.Add($"Loop {loopCount}: {loopSummary} ({opRecordCount} op record(s))");
 
             progress?.Report($"✅ Feedback received ({feedbackList.Count} items).");
+
+            // An image report is the payload of its loop, so a loop that read images gets a
+            // larger feedback budget than the text-only default.
+            string feedback = BuildAgentFeedbackForHistory(
+                feedbackList,
+                FeedbackBudgetChars + (imageFeedback.Count > 0 ? FeedbackBudgetCharsWithImages : 0));
 
             // Real per-loop turn in history. Include the commands the model sent
             // so the next loop sees what it already did (and avoids repeating it).
@@ -303,15 +369,16 @@ public class LlmAgentRunner
             lastSentSignature = loopSummary;
 
             conversation.Add(new ConvEntry("assistant", new { role = "assistant", content = assistantTurn }));
-            conversation.Add(new ConvEntry("user", new { role = "user", content = feedback }));
+            conversation.Add(new ConvEntry("user", new { role = "user", content = feedback }, messageContent: feedback));
+            verbatimFeedbackChars += feedback.Length;
             turnSummaries.Add($"Loop {loopCount}: {loopSummary}");
 
             // Bounded history: summarize older turns into the digest. NOTE: every dropped
             // message shifts the token prefix and forces the backend to reprocess, so we
-            // count real turns (context refresh messages don't count) and the cap is
+            // count real turns (context refresh messages don't count) and the caps are
             // generous enough that typical runs never trim at all.
             int verbatimTurns = conversation.Count(e => !e.IsContext && e.Role == "assistant");
-            while (verbatimTurns > maxVerbatimTurns)
+            while (verbatimTurns > maxVerbatimTurns || verbatimFeedbackChars > maxVerbatimFeedbackChars)
             {
                 // Drop oldest assistant turn + its feedback turn, skipping context refreshes.
                 int idx = conversation.FindIndex(e => !e.IsContext);
@@ -319,7 +386,11 @@ public class LlmAgentRunner
                 conversation.RemoveAt(idx); // oldest assistant turn
                 int after = idx;
                 while (after < conversation.Count && conversation[after].IsContext) after++;
-                if (after < conversation.Count) conversation.RemoveAt(after); // its feedback turn
+                if (after < conversation.Count)
+                {
+                    verbatimFeedbackChars -= ((string)conversation[after].MessageContent).Length;
+                    conversation.RemoveAt(after); // its feedback turn
+                }
                 string dropped = turnSummaries.Count > 0 ? turnSummaries[0] : "(older loop)";
                 if (turnSummaries.Count > 0) turnSummaries.RemoveAt(0);
                 digestHistory.Enqueue(dropped);
@@ -373,6 +444,46 @@ public class LlmAgentRunner
     }
 
     // ----- helpers -----
+
+    /// <summary>
+    /// Runs the read_image commands of one loop. Each one is validated against the executor's
+    /// path rules and then sent to the vision model as its own multimodal request; the returned
+    /// reports become part of this loop's feedback text.
+    /// </summary>
+    private async Task<List<string>> ReadImagesAsync(
+        List<LlmCommand> commands,
+        LlmExecutor executor,
+        string requestUrl,
+        string model,
+        CancellationToken cancellationToken)
+    {
+        var reports = new List<string>();
+
+        foreach (var cmd in commands)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (!executor.TryResolveImageReadTarget(cmd.Path, out string fullPath, out string invalid))
+                {
+                    reports.Add(invalid);
+                    continue;
+                }
+
+                reports.Add(await _imageReader.ReadImageAsync(fullPath, cmd.Question, requestUrl, model, cancellationToken));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                reports.Add($"[read_image {cmd.Path}] Error: {ex.Message}");
+            }
+        }
+
+        return reports;
+    }
 
     private static string BuildSystemContent(string basePrompt, string currentDirectory)
     {
@@ -438,6 +549,11 @@ public class LlmAgentRunner
                 case "read":
                     parts.Add($"read {cmd.Path}");
                     break;
+                case "read_image":
+                    parts.Add(string.IsNullOrWhiteSpace(cmd.Question)
+                        ? $"read_image {cmd.Path}"
+                        : $"read_image {cmd.Path} (\"{TruncateForSummary(cmd.Question, 60)}\")");
+                    break;
                 case "search":
                     parts.Add($"search {cmd.Pattern ?? "?"}");
                     break;
@@ -459,6 +575,9 @@ public class LlmAgentRunner
         return string.Join("; ", parts);
     }
 
+    private static string TruncateForSummary(string value, int max)
+        => value.Length <= max ? value : value.Substring(0, max) + "...";
+
     private static List<LlmCommand> SummarizeCommandsForExecutor(List<LlmCommand> commands)
     {
         // Dedup identical commands (same cmd + same key args) — the model often repeats
@@ -468,7 +587,7 @@ public class LlmAgentRunner
         foreach (var cmd in commands ?? new List<LlmCommand>())
         {
             if (cmd == null || string.IsNullOrWhiteSpace(cmd.Cmd)) continue;
-            string key = $"{(cmd.Cmd ?? "").ToLowerInvariant()}|{cmd.Path}|{cmd.Root}|{cmd.Pattern}|{cmd.To}|{cmd.File}|{cmd.NewName}|{cmd.Name}|{(cmd.Tags != null ? string.Join(",", cmd.Tags) : "")}|{(cmd.Files != null ? string.Join(",", cmd.Files) : "")}";
+            string key = $"{(cmd.Cmd ?? "").ToLowerInvariant()}|{cmd.Path}|{cmd.Root}|{cmd.Pattern}|{cmd.To}|{cmd.File}|{cmd.NewName}|{cmd.Name}|{(cmd.Tags != null ? string.Join(",", cmd.Tags) : "")}|{(cmd.Files != null ? string.Join(",", cmd.Files) : "")}|{cmd.Question}";
             if (!seen.Add(key)) continue;
             result.Add(cmd);
         }
@@ -491,7 +610,15 @@ public class LlmAgentRunner
                lower.Contains("stream_options");
     }
 
-    private static string BuildAgentFeedbackForHistory(List<string> feedbackItems)
+    /// <summary>
+    /// Builds the user message that carries this loop's tool results.
+    ///
+    /// Budget accounting only: every item is already capped by the producer at
+    /// <see cref="LlmExecutor.MaxToolResultChars"/>, so this never re-truncates a single result.
+    /// The budget exists to stop a runaway batch (10 items x 24k) from eating the whole context
+    /// window in one turn; when it bites, the note says so instead of silently cutting.
+    /// </summary>
+    private static string BuildAgentFeedbackForHistory(List<string> feedbackItems, int maxChars)
     {
         if (feedbackItems == null || feedbackItems.Count == 0)
             return "(no feedback)";
@@ -503,7 +630,7 @@ public class LlmAgentRunner
 
         foreach (var item in feedbackItems)
         {
-            if (itemCount >= 10)
+            if (itemCount >= MaxFeedbackItems)
             {
                 sb.AppendLine($"...({feedbackItems.Count - itemCount} more feedback item(s) not shown)");
                 break;
@@ -512,9 +639,9 @@ public class LlmAgentRunner
             string compact = CompactFeedbackItem(item);
             if (string.IsNullOrWhiteSpace(compact)) continue;
 
-            if (totalChars + compact.Length > 6000)
+            if (totalChars + compact.Length > maxChars)
             {
-                sb.AppendLine("...(feedback truncated)");
+                sb.AppendLine($"...(feedback truncated: the remaining {feedbackItems.Count - itemCount} item(s) did not fit in the {maxChars}-char budget for this loop. Nothing was lost on disk - re-run the command if you need them.)");
                 break;
             }
 
@@ -527,61 +654,16 @@ public class LlmAgentRunner
         return sb.ToString().TrimEnd();
     }
 
+    /// <summary>
+    /// Tool results pass through unchanged. The ceiling here is only a safety net and is set
+    /// ABOVE the producer's cap, so it can never silently re-truncate something a tool already
+    /// promised in full. When it does have to cut, the tail is kept because that is where the
+    /// next-page command and summary live.
+    /// </summary>
     private static string CompactFeedbackItem(string item)
     {
         if (string.IsNullOrWhiteSpace(item)) return "";
-
-        string trimmed = item.Trim();
-
-        // For read results, keep the whole thing (cap at 3000 chars).
-        if (trimmed.StartsWith("[read", StringComparison.OrdinalIgnoreCase))
-        {
-            return trimmed.Length > 3000 ? trimmed.Substring(0, 3000) + "...(truncated)" : trimmed;
-        }
-
-        // For list_dir / search / search_tags dumps: keep the header AND the
-        // actual entries (bounded) plus the summary line — the model needs to
-        // see WHAT it listed, not just the total count.
-        if (trimmed.StartsWith("[list_dir", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("[search", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("[summary]", StringComparison.OrdinalIgnoreCase))
-        {
-            var lines = trimmed.Split('\n');
-            string? summaryLine = null;
-            var entryLines = new List<string>();
-
-            foreach (var line in lines)
-            {
-                var t = line.Trim();
-                if (t.StartsWith("[summary]", StringComparison.OrdinalIgnoreCase))
-                {
-                    summaryLine = t;
-                    continue;
-                }
-                entryLines.Add(line);
-            }
-
-            var sb = new StringBuilder();
-            const int maxEntries = 40;
-            int shown = 0;
-            foreach (var line in entryLines)
-            {
-                if (shown >= maxEntries)
-                {
-                    sb.AppendLine($"...({entryLines.Count - shown} more line(s) not shown)");
-                    break;
-                }
-                sb.AppendLine(line);
-                shown++;
-            }
-            if (!string.IsNullOrWhiteSpace(summaryLine))
-                sb.AppendLine(summaryLine);
-
-            var result = sb.ToString().TrimEnd();
-            return result.Length > 2500 ? result.Substring(0, 2500) + "...(truncated)" : result;
-        }
-
-        return trimmed.Length > 800 ? trimmed.Substring(0, 800) + "..." : trimmed;
+        return LlmExecutor.CapToolResult(item.Trim(), LlmExecutor.MaxToolResultChars + SafetyNetChars);
     }
     private async Task<LlmAgentResponse?> TryRepairAgentResponseAsync(
         string requestUrl,
@@ -673,11 +755,15 @@ public class LlmAgentRunner
         public object Message { get; }
         public bool IsContext { get; }
 
-        public ConvEntry(string role, object message, bool isContext = false)
+        /// <summary>The turn's text, for size-based history accounting.</summary>
+        public string MessageContent { get; }
+
+        public ConvEntry(string role, object message, bool isContext = false, string? messageContent = null)
         {
             Role = role;
             Message = message;
             IsContext = isContext;
+            MessageContent = messageContent ?? "";
         }
     }
 }

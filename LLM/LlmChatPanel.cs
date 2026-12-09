@@ -632,7 +632,7 @@ public class LlmChatPanel : Panel
         _inputBox.Clear();
 
         IWin32Window ownerWindow = (IWin32Window?)FindForm() ?? this;
-        string? selectedModel = await _llmService.ResolveModelForTaskAsync(LlmUsageKind.Assistant, LlmTaskKind.Text, ownerWindow);
+        string? selectedModel = await _llmService.ResolveMainModelAsync(ownerWindow);
         if (string.IsNullOrWhiteSpace(selectedModel))
         {
             SetStatus("Model selection cancelled", Color.Orange);

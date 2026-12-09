@@ -327,23 +327,24 @@ public partial class ImageViewerForm
         _aiStatusLabel.Text = "AI ready";
     }
 
-    private async Task<string?> EnsureVisionModelAsync(string? preferredModelOverride = null)
+    /// <summary>
+    /// Model for image work that is NOT the OCR step (tagging today): the main model, since
+    /// the dedicated OCR model only ever replaces vision inside the OCR step.
+    /// </summary>
+    private async Task<string?> EnsureVisionModelAsync()
     {
         _llmService.ApiUrl = LlmService.GetCompletionsApiUrl(_settings.LlmApiUrl, null);
-        return await _llmService.ResolveModelForTaskAsync(
-            LlmUsageKind.Assistant,
-            LlmTaskKind.Vision,
-            this,
-            preferredModelOverride: preferredModelOverride);
+        return await _llmService.ResolveMainModelAsync(this);
     }
 
-    private async Task<string?> EnsureTextModelAsync()
+    /// <summary>
+    /// Model for the Image Viewer OCR step: the dedicated OCR model when one is configured,
+    /// otherwise the main model.
+    /// </summary>
+    private async Task<string?> EnsureImageOcrModelAsync()
     {
         _llmService.ApiUrl = LlmService.GetCompletionsApiUrl(_settings.LlmApiUrl, null);
-        return await _llmService.ResolveModelForTaskAsync(
-            LlmUsageKind.Assistant,
-            LlmTaskKind.Text,
-            this);
+        return await _llmService.ResolveImageOcrModelAsync(this);
     }
 
 }

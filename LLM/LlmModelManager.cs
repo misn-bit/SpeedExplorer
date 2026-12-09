@@ -27,8 +27,6 @@ public class LlmModelManager
     private static string? _catalogCachePath;
     private static Dictionary<string, List<LlmModelInfo>>? _catalogCache;
 
-    private static readonly object _sessionModelLock = new();
-    private static readonly Dictionary<string, string> _sessionResolvedModels = new(StringComparer.OrdinalIgnoreCase);
     private static readonly string[] VisionModelHints =
     {
         "vision", "llava", "vlm", "moondream", "minicpm-v", "internvl", "qwen-vl", "qwen2-vl",
@@ -284,95 +282,6 @@ public class LlmModelManager
     {
         var catalog = await GetModelCatalogAsync(apiUrl, forceRefresh: true);
         return catalog.AvailableModels.Select(m => m.Id).ToList();
-    }
-
-    // ─── Model Resolution ────────────────────────────────────────────
-
-    /// <summary>
-    /// Resolves model for a task by checking loaded models first, then prompting user when needed.
-    /// For image/vision tasks it only offers vision-capable models.
-    /// </summary>
-    public async Task<string?> ResolveModelForTaskAsync(LlmUsageKind usage, LlmTaskKind taskKind, string apiUrl, IWin32Window? owner = null)
-    {
-        var settings = AppSettings.Current;
-        string serverApiUrl = string.IsNullOrWhiteSpace(apiUrl) ? settings.LlmApiUrl : apiUrl;
-        string preferredModel = usage switch
-        {
-            LlmUsageKind.Batch when taskKind == LlmTaskKind.Vision => settings.LlmBatchVisionModelName?.Trim() ?? "",
-            _ => settings.LlmModelName?.Trim() ?? ""
-        };
-
-        var catalog = await GetModelCatalogAsync(serverApiUrl);
-        var candidates = FilterCandidates(catalog.AvailableModels, taskKind);
-        var loaded = candidates.Where(m => m.IsLoaded).ToList();
-
-        if (candidates.Count == 0)
-        {
-            MessageBox.Show(owner, BuildNoModelMessage(taskKind), "AI Model", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return null;
-        }
-
-        string cacheKey = BuildSessionKey(usage, taskKind, serverApiUrl);
-        bool hasPreferred = !string.IsNullOrWhiteSpace(preferredModel);
-        var preferredLoaded = hasPreferred
-            ? loaded.FirstOrDefault(m => string.Equals(m.Id, preferredModel, StringComparison.OrdinalIgnoreCase))
-            : null;
-
-        if (preferredLoaded != null)
-        {
-            CacheSessionModel(cacheKey, preferredLoaded.Id);
-            return preferredLoaded.Id;
-        }
-
-        // Reuse previous session choice only when no preferred mismatch exists.
-        bool hasMismatchWithPreferred = hasPreferred && preferredLoaded == null && loaded.Count > 0;
-        if (!hasMismatchWithPreferred)
-        {
-            string? cached = GetCachedSessionModel(cacheKey);
-            if (!string.IsNullOrWhiteSpace(cached))
-            {
-                var cachedLoaded = loaded.FirstOrDefault(m => string.Equals(m.Id, cached, StringComparison.OrdinalIgnoreCase));
-                if (cachedLoaded != null)
-                    return cachedLoaded.Id;
-            }
-        }
-
-        // Smart auto-choice only when there is no preferred model conflict.
-        if (!hasPreferred && loaded.Count == 1)
-        {
-            CacheSessionModel(cacheKey, loaded[0].Id);
-            return loaded[0].Id;
-        }
-
-        string title = taskKind == LlmTaskKind.Vision ? "Select Vision Model" : "Select Model";
-        string infoText;
-
-        if (loaded.Count == 0)
-        {
-            infoText = taskKind == LlmTaskKind.Vision
-                ? "No vision model is currently loaded. Select any vision-capable model and click 'Use Selected'. The model will be loaded if needed."
-                : "No model is currently loaded. Select a model and click 'Use Selected'. The model will be loaded if needed.";
-        }
-        else if (hasPreferred && preferredLoaded == null)
-        {
-            infoText = $"Preferred model '{preferredModel}' is not currently loaded. Choose a loaded model, or choose any model and load it.";
-        }
-        else
-        {
-            infoText = loaded.Count > 1
-                ? "Multiple models are loaded. Choose the one to use for this task."
-                : "Select a model to use for this task.";
-        }
-
-        using var selector = new LlmModelSelectorForm(
-            this, serverApiUrl, usage, taskKind, preferredModel, title, infoText,
-            showLoadUnloadControls: !IsLlamaCppProvider);
-        var result = owner != null ? selector.ShowDialog(owner) : selector.ShowDialog();
-        if (result != DialogResult.OK || string.IsNullOrWhiteSpace(selector.SelectedModelId))
-            return null;
-
-        CacheSessionModel(cacheKey, selector.SelectedModelId);
-        return selector.SelectedModelId;
     }
 
     // ─── Model Load / Unload ─────────────────────────────────────────
@@ -946,41 +855,26 @@ public class LlmModelManager
         return false;
     }
 
-    // ─── Session Cache ───────────────────────────────────────────────
+    // ─── Vision capability ───────────────────────────────────────────
 
-    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind, string serverApiUrl)
-        => $"{usage}:{taskKind}|{AppSettings.Current?.LlmProvider?.Trim()}|{GetServerBaseUrl(serverApiUrl).TrimEnd('/')}";
-
-    private static string? GetCachedSessionModel(string key)
+    /// <summary>
+    /// Reports whether a model is known (from the persisted provider catalog) to accept images.
+    /// Unknown means "the catalog doesn't say" - callers should try the request rather than
+    /// refuse, because local servers often don't report capabilities at all.
+    /// </summary>
+    public static VisionSupport GetVisionSupport(string? modelId, string? apiUrl = null, string? provider = null)
     {
-        lock (_sessionModelLock)
-        {
-            return _sessionResolvedModels.TryGetValue(key, out var value) ? value : null;
-        }
-    }
+        if (string.IsNullOrWhiteSpace(modelId))
+            return VisionSupport.Unknown;
 
-    private static void CacheSessionModel(string key, string modelId)
-    {
-        lock (_sessionModelLock)
-        {
-            _sessionResolvedModels[key] = modelId;
-        }
-    }
+        var catalog = GetCachedCatalog(
+            string.IsNullOrWhiteSpace(apiUrl) ? AppSettings.Current.LlmApiUrl : apiUrl,
+            provider ?? AppSettings.Current.LlmProvider);
 
-    private static List<LlmModelInfo> FilterCandidates(List<LlmModelInfo> models, LlmTaskKind taskKind)
-    {
-        if (taskKind == LlmTaskKind.Vision)
-            return models.Where(m => m.IsVision).ToList();
-        return models.ToList();
-    }
+        var model = catalog.AvailableModels.FirstOrDefault(m =>
+            string.Equals(m.Id, modelId.Trim(), StringComparison.OrdinalIgnoreCase));
 
-    private static string BuildNoModelMessage(LlmTaskKind taskKind)
-    {
-        string provider = IsLlamaCppProvider ? "llama.cpp" : "LM Studio";
-        if (taskKind == LlmTaskKind.Vision)
-            return $"No vision-capable models were found in {provider}.\nLoad a vision model and try again.";
-
-        return $"No models were found in {provider}.\nLoad a model and try again.";
+        return model == null ? VisionSupport.Unknown : (model.IsVision ? VisionSupport.Yes : VisionSupport.No);
     }
 
     // ─── JSON Helpers ────────────────────────────────────────────────

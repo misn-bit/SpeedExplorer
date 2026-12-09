@@ -18,7 +18,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
     private readonly ToggleSwitch _llmEnabledChk, _llmBatchProcessingChk, _llmDebugLogChk;
     private readonly Dropdown _llmProviderDropdown;
     private readonly TextField _llmApiUrlBox, _llmChatApiUrlBox;
-    private readonly Dropdown _llmModelComboBox, _llmBatchVisionModelComboBox, _llmImageViewerOcrModelComboBox;
+    private readonly Dropdown _llmModelComboBox, _llmOcrModelComboBox;
     private readonly TextField _llmVisionMaxMpBox;
     private readonly SliderField _llmAgentMaxLoopsSlider;
     private readonly FlatButton _fetchModelsBtn;
@@ -42,14 +42,13 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         _llmChatApiUrlBox = group.AddText(Localization.T("chat_api_url"), string.Empty, string.Empty, "http://host:port/v1");
 
         _llmModelComboBox = group.AddDropdown(
-            Localization.T("model_name"), string.Empty, null, "Select or type a model…", "No models fetched yet.", _ => { });
+            Localization.T("model_name"),
+            Localization.T("model_name_description"),
+            null, "Select or type a model…", "No models fetched yet.", _ => { });
 
-        _llmBatchVisionModelComboBox = group.AddDropdown(
-            Localization.T("batch_vision_model_name"), string.Empty, null, "Select or type a model…", "No models fetched yet.", _ => { });
-
-        _llmImageViewerOcrModelComboBox = group.AddDropdown(
-            Localization.T("image_viewer_ocr_model_name"),
-            Localization.T("image_viewer_ocr_model_name_description"),
+        _llmOcrModelComboBox = group.AddDropdown(
+            Localization.T("ocr_model_name"),
+            Localization.T("ocr_model_name_description"),
             UseGeneralModelChoice,
             "Select a vision model or use Model Name…",
             "No vision models fetched yet.",
@@ -85,10 +84,9 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             _llmApiUrlBox.Value = settings.LlmApiUrl;
             _llmChatApiUrlBox.Value = settings.LlmChatApiUrl;
             _llmModelComboBox.Value = settings.LlmModelName;
-            _llmBatchVisionModelComboBox.Value = settings.LlmBatchVisionModelName;
-            _llmImageViewerOcrModelComboBox.Value = string.IsNullOrWhiteSpace(settings.ImageViewerOcrModelName)
+            _llmOcrModelComboBox.Value = string.IsNullOrWhiteSpace(settings.OcrModelName)
                 ? UseGeneralModelChoice
-                : settings.ImageViewerOcrModelName;
+                : settings.OcrModelName;
             _llmVisionMaxMp = (float)Math.Clamp((double)Math.Max(settings.LlmVisionMaxPixels, 256 * 256) / 1_000_000.0, 0.25, 32.0);
             _llmVisionMaxMpBox.Value = _llmVisionMaxMp.ToString(CultureInfo.InvariantCulture);
             _llmAgentMaxLoopsSlider.Value = Math.Clamp(settings.LlmAgentMaxLoops, 1, 100);
@@ -114,11 +112,10 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         settings.LlmApiUrl = _llmApiUrlBox.Value.Trim();
         settings.LlmChatApiUrl = _llmChatApiUrlBox.Value.Trim();
         settings.LlmModelName = _llmModelComboBox.Value?.Trim() ?? string.Empty;
-        settings.LlmBatchVisionModelName = _llmBatchVisionModelComboBox.Value?.Trim() ?? string.Empty;
-        string? imageViewerOcrModel = _llmImageViewerOcrModelComboBox.Value?.Trim();
-        settings.ImageViewerOcrModelName = string.Equals(imageViewerOcrModel, UseGeneralModelChoice, StringComparison.Ordinal)
+        string? ocrModel = _llmOcrModelComboBox.Value?.Trim();
+        settings.OcrModelName = string.Equals(ocrModel, UseGeneralModelChoice, StringComparison.Ordinal)
             ? string.Empty
-            : imageViewerOcrModel ?? string.Empty;
+            : ocrModel ?? string.Empty;
         // max tokens / temperature are intentionally not exposed here — they're controlled by the selected server.
         settings.LlmVisionMaxPixels = Math.Max(256 * 256, (int)Math.Round(_llmVisionMaxMp * 1_000_000.0));
         settings.LlmAgentMaxLoops = _llmAgentMaxLoopsSlider.Value;
@@ -147,8 +144,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         {
             settings.SetLlmDefaultsForProvider(oldProvider,
                 _llmModelComboBox.Value?.Trim() ?? string.Empty,
-                _llmBatchVisionModelComboBox.Value?.Trim() ?? string.Empty,
-                OcrDropdownValueToSetting(_llmImageViewerOcrModelComboBox.Value));
+                OcrDropdownValueToSetting(_llmOcrModelComboBox.Value));
         }
 
         string currentUrl = _llmApiUrlBox.Value.Trim();
@@ -167,10 +163,9 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         settings.LlmProvider = newProvider;
         var defaults = settings.GetLlmDefaultsForProvider(newProvider);
         _llmModelComboBox.Value = defaults.ModelName;
-        _llmBatchVisionModelComboBox.Value = defaults.BatchVisionModelName;
-        _llmImageViewerOcrModelComboBox.Value = string.IsNullOrWhiteSpace(defaults.ImageViewerOcrModelName)
+        _llmOcrModelComboBox.Value = string.IsNullOrWhiteSpace(defaults.OcrModelName)
             ? UseGeneralModelChoice
-            : defaults.ImageViewerOcrModelName;
+            : defaults.OcrModelName;
 
         PopulateModelDropdowns(LlmModelManager.GetCachedCatalog(_llmApiUrlBox.Value.Trim(), newProvider));
     }
@@ -199,7 +194,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
     }
 
     /// <summary>
-    /// Fills the three model dropdowns from a catalog (fetched or persisted). Currently
+    /// Fills the two model dropdowns from a catalog (fetched or persisted). Currently
     /// selected values are always preserved — even if the catalog no longer contains them,
     /// or if the catalog is empty — so a saved default never snaps to another model just
     /// because the list changed or the server is offline.
@@ -214,10 +209,9 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             .ToList();
 
         string currentAssistant = _llmModelComboBox.Value?.Trim() ?? string.Empty;
-        string currentBatchVision = _llmBatchVisionModelComboBox.Value?.Trim() ?? string.Empty;
-        string currentImageViewerOcr = _llmImageViewerOcrModelComboBox.Value?.Trim() ?? string.Empty;
-        if (string.Equals(currentImageViewerOcr, UseGeneralModelChoice, StringComparison.Ordinal))
-            currentImageViewerOcr = string.Empty;
+        string currentOcr = _llmOcrModelComboBox.Value?.Trim() ?? string.Empty;
+        if (string.Equals(currentOcr, UseGeneralModelChoice, StringComparison.Ordinal))
+            currentOcr = string.Empty;
 
         if (models.Count == 0)
             return;
@@ -232,35 +226,15 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         _llmModelComboBox.SetItems(assistantItems);
         _llmModelComboBox.Value = currentAssistant;
 
-        // ── Batch vision model
-        if (visionModels.Count > 0)
-        {
-            var visionItems = new System.Collections.Generic.List<string>(visionModels);
-            if (!string.IsNullOrWhiteSpace(currentBatchVision) &&
-                !visionModels.Contains(currentBatchVision, StringComparer.OrdinalIgnoreCase))
-                visionItems.Add(currentBatchVision);
-            _llmBatchVisionModelComboBox.SetItems(visionItems);
-            _llmBatchVisionModelComboBox.Value = currentBatchVision;
-        }
-        else if (!string.IsNullOrWhiteSpace(currentBatchVision))
-        {
-            _llmBatchVisionModelComboBox.SetItems(new[] { currentBatchVision });
-            _llmBatchVisionModelComboBox.Value = currentBatchVision;
-        }
-        else
-        {
-            _llmBatchVisionModelComboBox.Value = string.Empty;
-        }
-
-        // ── Image viewer OCR model
+        // ── OCR model (vision only; the "use main model" entry always stays first)
         var ocrItems = new System.Collections.Generic.List<string> { UseGeneralModelChoice };
         ocrItems.AddRange(visionModels);
-        if (!string.IsNullOrWhiteSpace(currentImageViewerOcr) &&
-            !visionModels.Contains(currentImageViewerOcr, StringComparer.OrdinalIgnoreCase))
-            ocrItems.Add(currentImageViewerOcr);
-        _llmImageViewerOcrModelComboBox.SetItems(ocrItems);
-        _llmImageViewerOcrModelComboBox.Value = string.IsNullOrWhiteSpace(currentImageViewerOcr)
+        if (!string.IsNullOrWhiteSpace(currentOcr) &&
+            !visionModels.Contains(currentOcr, StringComparer.OrdinalIgnoreCase))
+            ocrItems.Add(currentOcr);
+        _llmOcrModelComboBox.SetItems(ocrItems);
+        _llmOcrModelComboBox.Value = string.IsNullOrWhiteSpace(currentOcr)
             ? UseGeneralModelChoice
-            : currentImageViewerOcr;
+            : currentOcr;
     }
 }

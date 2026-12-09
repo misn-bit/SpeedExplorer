@@ -251,14 +251,14 @@ public sealed class AgentExecutorTests : IDisposable
     [Fact]
     public void Read_truncates_large_file_and_shows_cap()
     {
-        WriteFiles(("big.txt", new string('x', 7000)));
+        WriteFiles(("big.txt", new string('x', 30000)));
 
         var (feedback, _) = Run(new LlmCommand { Cmd = "read", Path = "big.txt" });
 
         var text = Assert.Single(feedback);
         Assert.Contains("truncated", text);
-        Assert.Contains("6000", text);
-        Assert.True(text.Length < 7000 + 300, "Capped preview must be well below the file size.");
+        Assert.Contains($"chars 1-{LlmExecutor.ReadDefaultChars} of 30000", text);
+        Assert.True(text.Length < 30000 + 300, "Capped preview must be well below the file size.");
     }
 
     [Fact]
@@ -810,14 +810,51 @@ public sealed class AgentExecutorTests : IDisposable
     }
 
     [Fact]
-    public void Read_limit_capped_at_12000()
+    public void Read_limit_capped_at_max_chars()
     {
-        WriteFiles(("big.txt", new string('x', 20000)));
+        WriteFiles(("big.txt", new string('x', 60000)));
 
         var (feedback, _) = Run(new LlmCommand { Cmd = "read", Path = "big.txt", Limit = 99999 });
 
         var text = Assert.Single(feedback);
-        Assert.Contains("12000", text);
-        Assert.Contains("\"offset\":12000", text);
+        Assert.Contains($"\"offset\":{LlmExecutor.ReadMaxChars}", text);
+    }
+
+    // --- Result-size contract ---
+    //
+    // The executor produces the tool result, the runner packs it into the next prompt. These two
+    // used to disagree: the executor emitted a 12000-char read while the runner silently clipped
+    // every item to 3000 chars, deleting the tail - which is where the next-page command lives.
+    // The rules below keep that from coming back.
+
+    [Fact]
+    public void Tool_result_never_exceeds_the_shared_ceiling()
+    {
+        // A listing large enough that a 1000-entry page would blow past the ceiling.
+        for (int i = 0; i < 900; i++)
+            File.WriteAllText(Path.Combine(_baseDir, $"file_{i:0000}.txt"), "x");
+
+        var (feedback, _) = Run(new LlmCommand { Cmd = "list_dir", Path = "./", Limit = 1000, IncludeMetadata = true });
+
+        var text = Assert.Single(feedback);
+        Assert.True(text.Length <= LlmExecutor.MaxToolResultChars,
+            $"list_dir result was {text.Length} chars, above the {LlmExecutor.MaxToolResultChars}-char ceiling.");
+    }
+
+    [Fact]
+    public void Clipped_result_keeps_its_next_page_command()
+    {
+        WriteFiles(("big.txt", new string('x', 60000)));
+
+        var raw = Assert.Single(Run(new LlmCommand { Cmd = "read", Path = "big.txt", Limit = 99999 }).Feedback);
+
+        // Simulate an over-long result reaching the compaction step (what a huge grep page does).
+        string padded = raw + new string('y', LlmExecutor.MaxToolResultChars);
+        string clipped = LlmExecutor.CapToolResult(padded);
+
+        Assert.True(clipped.Length <= LlmExecutor.MaxToolResultChars);
+        Assert.Contains("omitted from the middle", clipped);
+        // The tail is what carries the continuation command; losing it is the original bug.
+        Assert.Contains("\"offset\":" + LlmExecutor.ReadMaxChars, clipped);
     }
 }

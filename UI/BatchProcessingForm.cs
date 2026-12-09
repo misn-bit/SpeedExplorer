@@ -593,31 +593,26 @@ public class BatchProcessingForm : Form
             bool hasImageFiles = _files.Any(FileSystemService.IsImageFile);
             bool hasNonImageFiles = _files.Any(f => !FileSystemService.IsImageFile(f));
 
-            string? batchVisionModel = null;
-            string? batchTextModel = null;
+            // One model does all batch work. Images are read by it too; if the catalog says
+            // it cannot see images we say so up front instead of failing per file.
+            string? batchModel = null;
 
-            if (_rbTagging.Checked || hasImageFiles)
+            if (_rbTagging.Checked || hasImageFiles || hasNonImageFiles)
             {
-                Log("Resolving vision model...");
-                batchVisionModel = await _llmService.ResolveModelForTaskAsync(LlmUsageKind.Batch, LlmTaskKind.Vision, this);
-                if (string.IsNullOrWhiteSpace(batchVisionModel))
+                Log("Resolving model...");
+                batchModel = await _llmService.ResolveMainModelAsync(this);
+                if (string.IsNullOrWhiteSpace(batchModel))
                 {
-                    Log("Cancelled: no vision model selected.");
+                    Log("Cancelled: no model selected.");
                     return;
                 }
-                Log($"Vision model: {batchVisionModel}");
-            }
+                Log($"Model: {batchModel}");
 
-            if (!_rbTagging.Checked && hasNonImageFiles)
-            {
-                Log("Resolving text model...");
-                batchTextModel = await _llmService.ResolveModelForTaskAsync(LlmUsageKind.Batch, LlmTaskKind.Text, this);
-                if (string.IsNullOrWhiteSpace(batchTextModel))
+                if ((_rbTagging.Checked || hasImageFiles) &&
+                    await _llmService.GetVisionSupportAsync(batchModel) == VisionSupport.No)
                 {
-                    Log("Cancelled: no text model selected.");
-                    return;
+                    Log($"WARNING: '{batchModel}' is not vision-capable - image files will not be read correctly. Pick a vision model, or change Model Name in settings.");
                 }
-                Log($"Text model: {batchTextModel}");
             }
 
             for (int i = 0; i < _files.Count; i++)
@@ -652,7 +647,7 @@ public class BatchProcessingForm : Form
                         }
                         else
                         {
-                            var tags = await _llmService.GetImageTagsAsync(prompt, file, batchVisionModel);
+                            var tags = await _llmService.GetImageTagsAsync(prompt, file, batchModel);
                             if (tags.Count > 0)
                             {
                                 Log($"  -> Generated {tags.Count} tags: {string.Join(", ", tags)}");
@@ -690,9 +685,7 @@ public class BatchProcessingForm : Form
                                 "<file-content>\n" + textContent + "\n</file-content>";
                         }
 
-                        string? selectedModel = isImageFile
-                            ? (batchVisionModel ?? batchTextModel)
-                            : (batchTextModel ?? batchVisionModel);
+                        string? selectedModel = batchModel;
 
                         if (string.IsNullOrWhiteSpace(selectedModel))
                         {

@@ -27,6 +27,7 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("Available commands:");
         sb.AppendLine("- {\"cmd\":\"list_dir\",\"path\":\"./Folder\",\"include_metadata\":true} : list a directory (path may be relative or absolute, e.g. \"./\").");
         sb.AppendLine("- {\"cmd\":\"read\",\"path\":\"file.txt\"} : read the contents of a text file. Use this to sort or classify files by content.");
+        sb.AppendLine("- {\"cmd\":\"read_image\",\"path\":\"photo.jpg\",\"question\":\"what text does this contain?\"} : LOOK at an image (jpg/png/gif/bmp/webp/tiff) with the vision model. 'question' is optional - omit it for a plain description + transcription of visible text. The answer comes back as text; the picture itself is not kept in the conversation, so ask a focused question. Use this instead of guessing from a filename.");
         if (searchEnabled)
             sb.AppendLine("- {\"cmd\":\"search\",\"root\":\"./\",\"pattern\":\"*.jpg\"} : recursive search (root may be \"./\" or an absolute path).");
         if (taggingEnabled)
@@ -35,11 +36,12 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("- {\"cmd\":\"grep\",\"query\":\"TODO\",\"pattern\":\"*.cs\"} : search text file CONTENTS for a literal substring. 'pattern' is an optional file glob (default: all files); add \"context\":true for one line around each match. Use this instead of reading files one by one.");
         sb.AppendLine();
         sb.AppendLine("Pagination and filtering (all read commands are paginated - nothing is silently lost):");
-        sb.AppendLine("- 'offset' + 'limit': page through results. Defaults: list_dir limit=100, search/search_tags/grep/list_tags limit=50, read limit=6000 chars (max 12000). Page size caps at 500 for all list commands. Truncated output always includes the exact next-page command to call.");
+        sb.AppendLine($"- 'offset' + 'limit': page through results. Defaults: list_dir limit=100, search/search_tags/list_tags/grep limit=50, read limit={LlmExecutor.ReadDefaultChars} chars (max {LlmExecutor.ReadMaxChars}). Page size caps at {LlmExecutor.MaxListDirLimit} entries for list commands and {LlmExecutor.MaxGrepMatches} matches for grep. Truncated output always includes the exact next-page command to call.");
+        sb.AppendLine($"- One tool result is capped at {LlmExecutor.MaxToolResultChars} chars. If a result is larger than that it is clipped in the middle with an explicit '[N char(s) omitted ...]' marker, and its end (the next-page command) is always shown - so a clipped result is never a silent loss. Page smaller if you see that marker.");
         sb.AppendLine("- 'sort' (list_dir/search/search_tags): \"name\" (default), \"size\", \"size_desc\", \"date\", \"date_desc\". Use size_desc/date_desc to find biggest/oldest files in one shot.");
         sb.AppendLine("- 'include_metadata': true (also forced when sorting) adds size + date to every line.");
-        sb.AppendLine("- search/grep extras: 'ext' (e.g. \".txt\"), 'min_size' / 'max_size' in bytes, 'max_depth' (1 = root only), 'exclude' (comma-separated folder names to skip, e.g. \"bin,obj,node_modules\" - essential for noisy trees).");
-        sb.AppendLine("- Answers usually fit in one or two pages. Raise 'limit' (max 500) rather than doing many narrow queries.");
+        sb.AppendLine("- search/grep extras: 'ext' (e.g. \".txt\"), 'min_size' / 'max_size' in bytes, 'max_depth' (1 = root only), 'exclude' (comma-separated folder names to skip, e.g. \"bin,obj,node_modules\" - essential for noisy trees). grep skips files over 25MB.");
+        sb.AppendLine($"- Answers usually fit in one or two pages. Raise 'limit' (max {LlmExecutor.MaxListDirLimit} entries) rather than doing many narrow queries.");
         sb.AppendLine("- The '[Context refresh]' directory snapshot only lists its first 100 entries; use list_dir for the complete picture of a large folder.");
         sb.AppendLine("- search/grep patterns match whole FILE NAMES (globs like *.zip, tool_probe*, *probe*). A pattern without '*' must match the name exactly - for partial matches wrap it: '*probe*'. Folder parts belong in 'root', not in the pattern.");
         sb.AppendLine("- Recursive search/grep skips noise dirs (.git, node_modules, __pycache__, .vs, .dotnet_cli, obj) by default; pass 'exclude' explicitly (e.g. \"bin,obj\") to override, or \"\" to disable.");
@@ -61,6 +63,7 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("3. After writes, expect refreshed context: do not repeat the same list_dir right after a write. The app appends '[Context refresh]' messages (a fresh directory snapshot and/or an 'earlier work' digest) as you go; always treat the most recent one as authoritative.");
         sb.AppendLine("4. When the request is satisfied, return commands:[] and your final reply in 'message'.");
         sb.AppendLine("5. Do not invent flags or fields (no 'plan', 'is_done', 'context_policy').");
+        sb.AppendLine("6. Images: 'read' cannot show image pixels - use 'read_image'. Each read_image is one vision call, so ask at most a couple per loop and make the 'question' specific.");
 
         return sb.ToString();
     }
@@ -73,13 +76,14 @@ public static partial class LlmPromptBuilder
         var createFileSchema = new { type = "object", properties = new { cmd = new { @const = "create_file" }, name = new { type = "string" }, content = new { type = "string" } }, required = new[] { "cmd", "name" }, additionalProperties = false };
         var listDirSchema = new { type = "object", properties = new { cmd = new { @const = "list_dir" }, path = new { type = "string" }, include_metadata = new { type = "boolean" }, offset = new { type = "integer" }, limit = new { type = "integer" }, sort = new { type = "string" } }, required = new[] { "cmd" }, additionalProperties = false };
         var readSchema = new { type = "object", properties = new { cmd = new { @const = "read" }, path = new { type = "string" }, offset = new { type = "integer" }, limit = new { type = "integer" } }, required = new[] { "cmd", "path" }, additionalProperties = false };
+        var readImageSchema = new { type = "object", properties = new { cmd = new { @const = "read_image" }, path = new { type = "string" }, question = new { type = "string" } }, required = new[] { "cmd", "path" }, additionalProperties = false };
         var searchSchema = new { type = "object", properties = new { cmd = new { @const = "search" }, root = new { type = "string" }, pattern = new { type = "string" }, ext = new { type = "string" }, min_size = new { type = "integer" }, max_size = new { type = "integer" }, max_depth = new { type = "integer" }, exclude = new { type = "string" }, offset = new { type = "integer" }, limit = new { type = "integer" }, sort = new { type = "string" }, include_metadata = new { type = "boolean" } }, required = new[] { "cmd", "pattern" }, additionalProperties = false };
         var grepSchema = new { type = "object", properties = new { cmd = new { @const = "grep" }, root = new { type = "string" }, pattern = new { type = "string" }, query = new { type = "string" }, ext = new { type = "string" }, min_size = new { type = "integer" }, max_size = new { type = "integer" }, max_depth = new { type = "integer" }, exclude = new { type = "string" }, ignore_case = new { type = "boolean" }, context = new { type = "boolean" }, offset = new { type = "integer" }, limit = new { type = "integer" } }, required = new[] { "cmd", "query" }, additionalProperties = false };
         var searchTagsSchema = new { type = "object", properties = new { cmd = new { @const = "search_tags" }, tags = new { type = "array", items = new { type = "string" } }, match_mode = new { type = "string", @enum = new[] { "all", "any" } }, offset = new { type = "integer" }, limit = new { type = "integer" }, sort = new { type = "string" } }, required = new[] { "cmd" }, additionalProperties = false };
         var listTagsSchema = new { type = "object", properties = new { cmd = new { @const = "list_tags" }, query = new { type = "string" }, offset = new { type = "integer" }, limit = new { type = "integer" } }, required = new[] { "cmd" }, additionalProperties = false };
         var tagSchema = new { type = "object", properties = new { cmd = new { @const = "tag" }, files = new { type = "array", items = new { type = "string" } }, tags = new { type = "array", items = new { type = "string" } } }, required = new[] { "cmd", "files", "tags" }, additionalProperties = false };
 
-        var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema, listDirSchema, readSchema };
+        var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema, listDirSchema, readSchema, readImageSchema };
         if (searchEnabled) commandSchemas.Add(searchSchema);
         commandSchemas.Add(grepSchema);
         commandSchemas.Add(listTagsSchema); // read-only discovery; harmless even without tagging

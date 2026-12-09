@@ -252,26 +252,15 @@ public partial class ImageViewerForm
         {
             string actionName = withTranslation ? "translation" : "OCR";
             SetAiBusy(HasQueuedAiWork(), $"Resolving model for queued {actionName}...");
-            string? dedicatedOcrModel = string.IsNullOrWhiteSpace(_settings.ImageViewerOcrModelName)
-                ? null
-                : _settings.ImageViewerOcrModelName.Trim();
-            string? ocrModel;
-            string? translationModel = null;
-            if (withTranslation && dedicatedOcrModel != null)
-            {
-                ocrModel = await EnsureVisionModelAsync(dedicatedOcrModel);
-                if (string.IsNullOrWhiteSpace(ocrModel))
-                {
-                    SetAiBusy(HasQueuedAiWork(), "OCR model selection cancelled");
-                    return;
-                }
+            bool hasDedicatedOcrModel = !string.IsNullOrWhiteSpace(_settings.OcrModelName);
 
-                translationModel = await EnsureTextModelAsync();
-            }
-            else
+            // The OCR step honours the dedicated OCR model (when set); translation always
+            // uses the main model, so with a dedicated OCR model the two runs can differ.
+            string? ocrModel = await EnsureImageOcrModelAsync();
+            string? translationModel = ocrModel;
+            if (withTranslation && hasDedicatedOcrModel)
             {
-                ocrModel = await EnsureVisionModelAsync(dedicatedOcrModel);
-                translationModel = ocrModel;
+                translationModel = await _llmService.ResolveMainModelAsync(this);
             }
 
             if (string.IsNullOrWhiteSpace(ocrModel) ||
@@ -306,7 +295,7 @@ public partial class ImageViewerForm
                 TranslationContextHint = withTranslation ? _translationContextHintBox.Text.Trim() : "",
                 OcrModelId = ocrModel,
                 TranslationModelId = translationModel,
-                HasDedicatedOcrModel = dedicatedOcrModel != null,
+                HasDedicatedOcrModel = hasDedicatedOcrModel,
                 ManualSnippets = manualSnippets ?? new List<ManualOcrSnippet>()
             };
 

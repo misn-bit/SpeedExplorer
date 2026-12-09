@@ -9,9 +9,15 @@ namespace SpeedExplorer;
 /// <summary>Model name defaults remembered for a single LLM provider (LM Studio / llama.cpp).</summary>
 public sealed class LlmProviderModelDefaults
 {
+    /// <summary>The single model that does all work unless an OCR override is set.</summary>
     public string ModelName { get; set; } = "";
-    public string BatchVisionModelName { get; set; } = "";
-    public string ImageViewerOcrModelName { get; set; } = "";
+
+    /// <summary>
+    /// Optional dedicated vision model used only for reading images (OCR, image description).
+    /// Empty means "use <see cref="ModelName"/> for everything".
+    /// </summary>
+    [JsonPropertyName("ImageViewerOcrModelName")] // key kept for compatibility with saved settings
+    public string OcrModelName { get; set; } = "";
 }
 
 public class AppSettings
@@ -150,24 +156,23 @@ public class AppSettings
     public string LlmApiBaseUrl { get; set; } = "http://localhost:1234/api/v1/models"; // For /models
 
     // Per-provider remembered model defaults, keyed by provider name (e.g. "LM Studio", "llama.cpp").
-    // The flat LlmModelName / LlmBatchVisionModelName / ImageViewerOcrModelName properties are the
-    // current provider's values; they read and write this map.
+    // The flat LlmModelName / OcrModelName properties are the current provider's values;
+    // they read and write this map.
     public System.Collections.Generic.Dictionary<string, LlmProviderModelDefaults> LlmProviderModelDefaults { get; set; } = new(System.StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The main model: agent, chat, batch, translation and image reading unless an OCR model is set.</summary>
     public string LlmModelName
     {
         get => GetLlmDefaultsForProvider(LlmProvider).ModelName;
         set => GetLlmDefaultsForProvider(LlmProvider).ModelName = value ?? "";
     }
-    public string LlmBatchVisionModelName
+
+    /// <summary>Optional dedicated vision model for reading images; empty means "use the main model".</summary>
+    [JsonPropertyName("ImageViewerOcrModelName")] // key kept for compatibility with saved settings
+    public string OcrModelName
     {
-        get => GetLlmDefaultsForProvider(LlmProvider).BatchVisionModelName;
-        set => GetLlmDefaultsForProvider(LlmProvider).BatchVisionModelName = value ?? "";
-    }
-    public string ImageViewerOcrModelName
-    {
-        get => GetLlmDefaultsForProvider(LlmProvider).ImageViewerOcrModelName;
-        set => GetLlmDefaultsForProvider(LlmProvider).ImageViewerOcrModelName = value ?? "";
+        get => GetLlmDefaultsForProvider(LlmProvider).OcrModelName;
+        set => GetLlmDefaultsForProvider(LlmProvider).OcrModelName = value ?? "";
     }
 
     public LlmProviderModelDefaults GetLlmDefaultsForProvider(string? provider)
@@ -185,12 +190,11 @@ public class AppSettings
         return d;
     }
 
-    public void SetLlmDefaultsForProvider(string? provider, string? modelName, string? batchVisionModelName, string? imageViewerOcrModelName)
+    public void SetLlmDefaultsForProvider(string? provider, string? modelName, string? ocrModelName)
     {
         var d = GetLlmDefaultsForProvider(provider);
         d.ModelName = modelName ?? "";
-        d.BatchVisionModelName = batchVisionModelName ?? "";
-        d.ImageViewerOcrModelName = imageViewerOcrModelName ?? "";
+        d.OcrModelName = ocrModelName ?? "";
     }
     public int LlmMaxTokens { get; set; } = 4096;
     public double LlmTemperature { get; set; } = 0.3;
@@ -391,10 +395,6 @@ public class AppSettings
 
                 if (!json.Contains("LlmBatchProcessingEnabled", StringComparison.Ordinal))
                     settings.LlmBatchProcessingEnabled = settings.LlmEnabled;
-
-                // Migrate: new separate default model for batch vision tasks.
-                if (string.IsNullOrWhiteSpace(settings.LlmBatchVisionModelName))
-                    settings.LlmBatchVisionModelName = settings.LlmModelName;
 
                 if (settings.LlmVisionMaxPixels <= 0)
                     settings.LlmVisionMaxPixels = new AppSettings().LlmVisionMaxPixels;

@@ -160,6 +160,10 @@ public class LlmExecutor
                         // (e.g. tag + list_tags in one batch reports the fresh tag).
                         readCommands.Add(cmd);
                         break;
+                    case "read_image":
+                        // Not handled here: looking at an image needs a vision request, which
+                        // only the agent loop can make. It pulls these out before executing.
+                        break;
                     case "move":
                         if (string.IsNullOrWhiteSpace(cmd.To))
                         {
@@ -367,11 +371,49 @@ public class LlmExecutor
         return string.Join("; ", parts);
     }
 
-    private const int MaxListDirLimit = 500;
+    /// <summary>
+    /// Hard ceiling on ONE tool result, in chars (~24k chars is roughly 6k tokens on a modern
+    /// tokenizer). This is the contract between the two halves of the agent loop: the executor
+    /// never emits more, and the runner's history compaction never clips below it. Anything that
+    /// used to clip per-command-tier in the runner (3000 for read, 2500 for listings, 800 for
+    /// everything else) silently deleted the tail of a result - which is exactly where the
+    /// next-page command lives - so a tool could promise "chars 1-12000" and hand over 3000.
+    /// </summary>
+    public const int MaxToolResultChars = 24000;
+
+    // Public because the agent prompt quotes these numbers to the model: keeping one source of
+    // truth stops the prompt from advertising a ceiling the executor no longer honours.
+    public const int MaxListDirLimit = 1000;
     private const int DefaultListDirLimit = 100;
-    private const int MaxSearchLimit = 500;
+    public const int MaxSearchLimit = 1000;
     private const int DefaultSearchLimit = 50;
-    private const int ReadMaxChars = 12000;
+    public const int ReadMaxChars = 20000;
+    public const int ReadDefaultChars = 8000;
+    public const int MaxGrepMatches = 300;
+    private const int DefaultGrepLimit = 50;
+
+    /// <summary>
+    /// Enforces <see cref="MaxToolResultChars"/>. Producers normally stay under it by capping
+    /// their own page size; this is the safety net for pages that are large per entry (1000
+    /// entries with metadata, 300 grep hits). When it must cut, it cuts in the MIDDLE and keeps
+    /// the tail, because the tail holds the next-page command and the summary line - dropping
+    /// those is what made truncated results unreadable to the model.
+    /// </summary>
+    public static string CapToolResult(string text, int maxChars = MaxToolResultChars)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars)
+            return text;
+
+        const int tailKeep = 700;
+        const int markerReserve = 220;
+        int headKeep = Math.Max(0, maxChars - tailKeep - markerReserve);
+
+        int omitted = text.Length - headKeep - tailKeep;
+        return text.Substring(0, headKeep) +
+               $"\n\n...[{omitted} char(s) omitted from the middle to respect the {maxChars}-char tool result limit; " +
+               "the end of the result (including any next-page command) is shown below.]\n" +
+               text.Substring(text.Length - tailKeep);
+    }
 
     private static int NormalizeOffset(int? offset) => offset is > 0 ? offset.Value : 0;
 
@@ -475,7 +517,7 @@ public class LlmExecutor
         else
             sb.AppendLine($"[summary] total_items={total} (showing page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxListDirLimit} or use 'offset')");
 
-        return sb.ToString().TrimEnd();
+        return CapToolResult(sb.ToString().TrimEnd());
     }
 
     /// <summary>
@@ -635,7 +677,7 @@ public class LlmExecutor
         else
             sb.AppendLine($"[summary] total_matches={total} (showing page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxSearchLimit} or use 'offset')");
 
-        return sb.ToString().TrimEnd();
+        return CapToolResult(sb.ToString().TrimEnd());
     }
 
     /// <summary>Built-in noise directories skipped by recursive search unless 'exclude' is set explicitly.</summary>
@@ -887,7 +929,7 @@ public class LlmExecutor
         else
             sb.AppendLine($"[summary] total_matches={total}{(total <= limit ? " (all shown)" : $" (page 1 of {Math.Ceiling((double)total / limit)}; raise 'limit' up to {MaxSearchLimit} or use 'offset')")}");
 
-        return sb.ToString().TrimEnd();
+        return CapToolResult(sb.ToString().TrimEnd());
     }
 
     /// <summary>
@@ -922,7 +964,47 @@ public class LlmExecutor
         else
             sb.AppendLine($"[summary] total_tags={total} (all shown)");
 
-        return sb.ToString().TrimEnd();
+        return CapToolResult(sb.ToString().TrimEnd());
+    }
+
+    /// <summary>
+    /// Resolves and validates a read_image target for the agent loop (which performs the
+    /// vision request itself). Returns false with a ready-made feedback line on any problem.
+    /// </summary>
+    public bool TryResolveImageReadTarget(string? rawPath, out string fullPath, out string feedback)
+    {
+        fullPath = "";
+        feedback = "";
+
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            feedback = "[read_image] Missing file path ('path').";
+            return false;
+        }
+
+        try
+        {
+            fullPath = ResolvePath(rawPath);
+        }
+        catch (Exception ex)
+        {
+            feedback = $"[read_image] Invalid path '{rawPath}': {ex.Message}";
+            return false;
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            feedback = $"[read_image] File not found: {fullPath}";
+            return false;
+        }
+
+        if (!FileSystemService.IsImageFile(fullPath))
+        {
+            feedback = $"[read_image] '{Path.GetFileName(fullPath)}' is not an image file (expected jpg, png, gif, bmp, webp, tiff, ico). Use 'read' for text files.";
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -971,6 +1053,11 @@ public class LlmExecutor
         {
             var fi = new FileInfo(path);
 
+            // Images are checked by extension first: the null-byte heuristic below is only a
+            // heuristic, and some image formats happen to have no zero byte in their first 512.
+            if (FileSystemService.IsImageFile(path))
+                return $"[read {path}] '{fi.Name}' is an image ({fi.Length} bytes), so it has no text contents. Use {{\"cmd\":\"read_image\",\"path\":\"{cmd.Path}\"}} to look at it.";
+
             // Heuristic binary detection: look at the first 512 bytes for null chars.
             using var probe = File.OpenRead(path);
             var buffer = new byte[Math.Min(512, fi.Length)];
@@ -987,7 +1074,9 @@ public class LlmExecutor
             }
 
             int offset = NormalizeOffset(cmd.Offset);
-            int limit = Math.Min(NormalizeLimit(cmd.Limit, 6000, ReadMaxChars), ReadMaxChars);
+            // Default and max are sized so a full chunk plus header/next-page hint stays inside
+            // MaxToolResultChars: the model gets exactly the range the header claims.
+            int limit = Math.Min(NormalizeLimit(cmd.Limit, ReadDefaultChars, ReadMaxChars), ReadMaxChars);
 
             string text = File.ReadAllText(path);
             if (offset >= text.Length)
@@ -1009,7 +1098,7 @@ public class LlmExecutor
             {
                 sb.AppendLine($"\n[end of file]");
             }
-            return sb.ToString().TrimEnd();
+            return CapToolResult(sb.ToString().TrimEnd());
         }
         catch (Exception ex)
         {
@@ -1030,9 +1119,8 @@ public class LlmExecutor
         if (string.IsNullOrWhiteSpace(cmd.Query))
             return "[grep] Missing 'query' (the literal text to search for).";
 
-        const int maxMatches = 100;
         int offset = NormalizeOffset(cmd.Offset);
-        int limit = NormalizeLimit(cmd.Limit, 50, maxMatches);
+        int limit = NormalizeLimit(cmd.Limit, DefaultGrepLimit, MaxGrepMatches);
         long? minSize = cmd.MinSize is >= 0 ? cmd.MinSize : null;
         long? maxSize = cmd.MaxSize is >= 0 ? cmd.MaxSize : null;
         bool ignoreCase = cmd.IgnoreCase;
@@ -1076,7 +1164,7 @@ public class LlmExecutor
                 var fi = new FileInfo(file);
                 if (minSize.HasValue && fi.Length < minSize.Value) { skippedSize++; continue; }
                 if (maxSize.HasValue && fi.Length > maxSize.Value) { skippedSize++; continue; }
-                if (fi.Length > 5 * 1024 * 1024) { skippedSize++; continue; } // skip >5MB for now
+                if (fi.Length > 25 * 1024 * 1024) { skippedSize++; continue; } // skip >25MB files
 
                 scanned++;
                 string rel = Path.GetRelativePath(_baseDirectory, file);
@@ -1130,7 +1218,7 @@ public class LlmExecutor
         if (stoppedEarly)
             sb.AppendLine($"...({Math.Max(1, matches.Count - end)}+ more matches exist beyond this page. Next page: {{\"cmd\":\"grep\",\"root\":\"{cmd.Root ?? "./"}\",\"query\":\"{cmd.Query}\",\"offset\":{end},\"limit\":{limit}}})");
 
-        return sb.ToString().TrimEnd();
+        return CapToolResult(sb.ToString().TrimEnd());
     }
 
     /// <summary>

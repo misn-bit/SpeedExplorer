@@ -15,8 +15,8 @@ public sealed class LlmModelSelectorForm : Form
 
     private readonly LlmModelManager _service;
     private readonly string _apiUrl;
-    private readonly LlmUsageKind _usageKind;
-    private readonly LlmTaskKind _taskKind;
+    private readonly LlmModelPurpose _purpose;
+    private readonly bool _requireVision;
     private readonly string? _preferredModel;
     private readonly Label _infoLabel;
     private readonly Label _statusLabel;
@@ -28,7 +28,6 @@ public sealed class LlmModelSelectorForm : Form
     private readonly Button _cancelButton;
     private readonly CheckBox _setDefaultCheckBox;
     private readonly bool _showLoadUnloadControls;
-    private readonly bool _ocrDefaultTarget;
 
     private List<LlmModelInfo> _models = new();
     private bool _busy;
@@ -46,21 +45,19 @@ public sealed class LlmModelSelectorForm : Form
     public LlmModelSelectorForm(
         LlmModelManager service,
         string apiUrl,
-        LlmUsageKind usageKind,
-        LlmTaskKind taskKind,
+        LlmModelPurpose purpose,
+        bool requireVision,
         string? preferredModel,
         string title,
         string infoText,
-        bool showLoadUnloadControls = true,
-        bool ocrDefaultTarget = false)
+        bool showLoadUnloadControls = true)
     {
         _service = service;
         _apiUrl = apiUrl;
-        _usageKind = usageKind;
-        _taskKind = taskKind;
+        _purpose = purpose;
+        _requireVision = requireVision;
         _preferredModel = preferredModel;
         _showLoadUnloadControls = showLoadUnloadControls;
-        _ocrDefaultTarget = ocrDefaultTarget;
 
         Text = title;
         StartPosition = FormStartPosition.CenterParent;
@@ -192,8 +189,11 @@ public sealed class LlmModelSelectorForm : Form
         try
         {
             var catalog = await _service.GetModelCatalogAsync(_apiUrl, forceRefresh: forceRefresh);
+            // Filtering only when the provider actually reports vision capabilities;
+            // a catalog with no vision info at all must not hide every model.
+            bool anyVisionKnown = catalog.AvailableModels.Any(m => m.IsVision);
             _models = catalog.AvailableModels
-                .Where(m => _taskKind != LlmTaskKind.Vision || m.IsVision)
+                .Where(m => !_requireVision || !anyVisionKnown || m.IsVision)
                 .OrderByDescending(m => m.IsLoaded)
                 .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -465,30 +465,16 @@ public sealed class LlmModelSelectorForm : Form
     }
 
     private string BuildSetDefaultLabel()
-    {
-        if (_ocrDefaultTarget)
-            return "Set as default (Image Viewer OCR)";
-
-        if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Vision)
-            return "Set as default (Batch Vision)";
-
-        if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Text)
-            return "Set as default (Batch Text)";
-
-        if (_taskKind == LlmTaskKind.Vision)
-            return "Set as default (Assistant Vision)";
-
-        return "Set as default (Assistant)";
-    }
+        => _purpose == LlmModelPurpose.Ocr
+            ? "Set as default (OCR model)"
+            : "Set as default (main model)";
 
     private void SaveSelectedModelAsDefault(string modelId)
     {
         var settings = AppSettings.Current;
 
-        if (_ocrDefaultTarget)
-            settings.ImageViewerOcrModelName = modelId;
-        else if (_usageKind == LlmUsageKind.Batch && _taskKind == LlmTaskKind.Vision)
-            settings.LlmBatchVisionModelName = modelId;
+        if (_purpose == LlmModelPurpose.Ocr)
+            settings.OcrModelName = modelId;
         else
             settings.LlmModelName = modelId;
 

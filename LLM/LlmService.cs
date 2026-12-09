@@ -96,8 +96,12 @@ public class LlmService
     /// <summary>
     /// Uses the saved catalog when available, fetching from the selected provider when missing or explicitly refreshed.
     /// </summary>
-    public Task<LlmModelCatalog> GetModelCatalogAsync(string apiUrl, string? provider = null, bool forceRefresh = false) =>
-        _modelManager.GetModelCatalogAsync(apiUrl, provider: provider, forceRefresh: forceRefresh);
+    public Task<LlmModelCatalog> GetModelCatalogAsync(
+        string apiUrl,
+        string? provider = null,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default) =>
+        _modelManager.GetModelCatalogAsync(apiUrl, cancellationToken, provider, forceRefresh);
 
     /// <summary>
     /// Legacy compatibility for settings fetch button.
@@ -108,42 +112,110 @@ public class LlmService
         return catalog.AvailableModels.Select(m => m.Id).ToList();
     }
 
+    // ─── Model resolution ────────────────────────────────────────────
+    //
+    // One model does all the work: the "main" model from settings serves the agent, chat,
+    // batch processing, translation and - unless the user configured one - image reading.
+    // The OCR model is only a vision override: when it is set it is used for reading
+    // images, otherwise everything falls back to the main model.
+
     /// <summary>
-    /// Resolves model for a task by checking loaded models first, then prompting user when needed.
-    /// For image/vision tasks it only offers vision-capable models.
+    /// Resolves the main model: agent, chat, batch processing, translation, image tagging,
+    /// and image reading (OCR / description) unless the Image Viewer OCR step has a model set.
     /// </summary>
-    public async Task<string?> ResolveModelForTaskAsync(
-        LlmUsageKind usage,
-        LlmTaskKind taskKind,
-        IWin32Window? owner = null,
-        string? preferredModelOverride = null)
+    public Task<string?> ResolveMainModelAsync(IWin32Window? owner = null) =>
+        ResolveModelCoreAsync(LlmModelPurpose.Main, settings: AppSettings.Current, preferredModel: AppSettings.Current.LlmModelName, requireVision: false, owner);
+
+    /// <summary>
+    /// Resolves the model for the Image Viewer's OCR step ONLY. Returns the dedicated OCR model
+    /// when the user configured one; otherwise it falls back to the main model. It deliberately
+    /// does not affect any other vision work (agent image reading, tagging, translation, batch),
+    /// which all use <see cref="ResolveMainModelAsync"/>.
+    /// When the resolved model is known from the provider catalog NOT to accept images, a
+    /// vision-model picker is offered instead of a request that would only fail.
+    /// </summary>
+    public async Task<string?> ResolveImageOcrModelAsync(IWin32Window? owner = null)
     {
         var settings = AppSettings.Current;
-        string serverApiUrl = string.IsNullOrWhiteSpace(ApiUrl) ? settings.LlmApiUrl : ApiUrl;
-        string preferredModel = preferredModelOverride ?? (usage switch
+        string? dedicated = (settings.OcrModelName ?? "").Trim();
+        string main = (settings.LlmModelName ?? "").Trim();
+
+        if (!string.IsNullOrEmpty(dedicated))
         {
-            LlmUsageKind.Batch when taskKind == LlmTaskKind.Vision => settings.LlmBatchVisionModelName?.Trim() ?? "",
-            _ => settings.LlmModelName?.Trim() ?? ""
-        });
+            return await ResolveModelCoreAsync(LlmModelPurpose.Ocr, settings, dedicated, requireVision: true, owner,
+                infoTextOverride: $"Image Viewer OCR model: {dedicated}");
+        }
+
+        if (GetVisionSupport(main) == VisionSupport.No)
+        {
+            return await ResolveModelCoreAsync(LlmModelPurpose.Ocr, settings, main, requireVision: true, owner,
+                infoTextOverride: $"The main model '{main}' is not vision-capable, so the Image Viewer cannot OCR images with it. Pick a vision model (tick 'Set as default (OCR model)' to reuse it for OCR).");
+        }
+
+        // No dedicated OCR model: the OCR step simply uses the main model like everything else.
+        return await ResolveModelCoreAsync(LlmModelPurpose.Main, settings, main, requireVision: false, owner);
+    }
+
+    /// <summary>
+    /// Whether a model is reported vision-capable by the provider catalog.
+    /// Unknown (no catalog yet, or model not listed) is NOT treated as a refusal.
+    /// </summary>
+    public VisionSupport GetVisionSupport(string? modelId) =>
+        LlmModelManager.GetVisionSupport(modelId,
+            string.IsNullOrWhiteSpace(ApiUrl) ? AppSettings.Current.LlmApiUrl : ApiUrl,
+            AppSettings.Current.LlmProvider);
+
+    /// <summary>Async variant that refreshes the catalog when the model is not in the cached one.</summary>
+    public async Task<VisionSupport> GetVisionSupportAsync(string? modelId, CancellationToken cancellationToken = default)
+    {
+        string apiUrl = string.IsNullOrWhiteSpace(ApiUrl) ? AppSettings.Current.LlmApiUrl : ApiUrl;
+        var cached = GetVisionSupport(modelId);
+        if (cached != VisionSupport.Unknown || string.IsNullOrWhiteSpace(modelId))
+            return cached;
+
+        try
+        {
+            var catalog = await GetModelCatalogAsync(apiUrl, cancellationToken: cancellationToken);
+            var model = catalog.AvailableModels.FirstOrDefault(m =>
+                string.Equals(m.Id, modelId.Trim(), StringComparison.OrdinalIgnoreCase));
+            return model == null ? VisionSupport.Unknown : (model.IsVision ? VisionSupport.Yes : VisionSupport.No);
+        }
+        catch
+        {
+            return VisionSupport.Unknown;
+        }
+    }
+
+    private async Task<string?> ResolveModelCoreAsync(
+        LlmModelPurpose purpose,
+        AppSettings settings,
+        string? preferredModel,
+        bool requireVision,
+        IWin32Window? owner,
+        string? infoTextOverride = null)
+    {
+        string serverApiUrl = string.IsNullOrWhiteSpace(ApiUrl) ? settings.LlmApiUrl : ApiUrl;
+        string preferred = (preferredModel ?? "").Trim();
         var catalog = await GetModelCatalogAsync(serverApiUrl);
-        var candidates = FilterCandidates(catalog.AvailableModels, taskKind);
+
+        // A provider that reports no vision capability for ANY model is simply not telling us;
+        // filtering then would lock the user out of every model, so keep them all as candidates.
+        bool anyVisionKnown = catalog.AvailableModels.Any(m => m.IsVision);
+        var candidates = requireVision && anyVisionKnown
+            ? catalog.AvailableModels.Where(m => m.IsVision).ToList()
+            : catalog.AvailableModels;
         var loaded = candidates.Where(m => m.IsLoaded).ToList();
 
         if (candidates.Count == 0)
         {
-            MessageBox.Show(owner, BuildNoModelMessage(taskKind), "AI Model", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(owner, BuildNoModelMessage(), "AI Model", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return null;
         }
 
-        string cacheKey = BuildSessionKey(usage, taskKind, serverApiUrl);
-        // A dedicated preferred model (e.g. the Image Viewer OCR model) gets its own
-        // session slot, so choosing it in the picker never leaks into the general assistant choice.
-        if (!string.IsNullOrWhiteSpace(preferredModelOverride))
-            cacheKey += $"|override:{preferredModelOverride.Trim()}";
-        bool hasPreferred = !string.IsNullOrWhiteSpace(preferredModel);
-        var preferredLoaded = hasPreferred
-            ? loaded.FirstOrDefault(m => string.Equals(m.Id, preferredModel, StringComparison.OrdinalIgnoreCase))
-            : null;
+        string cacheKey = BuildSessionKey(purpose, serverApiUrl);
+        var preferredLoaded = string.IsNullOrEmpty(preferred)
+            ? null
+            : loaded.FirstOrDefault(m => string.Equals(m.Id, preferred, StringComparison.OrdinalIgnoreCase));
 
         if (preferredLoaded != null)
         {
@@ -151,57 +223,37 @@ public class LlmService
             return preferredLoaded.Id;
         }
 
-        // Reuse previous session choice only when no preferred mismatch exists. A dedicated
-        // override (e.g. Image Viewer OCR) gets its own session slot, so the mismatch gate is
-        // skipped for it: the cached dedicated-OCR choice should still be reused.
-        bool isDedicatedOverride = !string.IsNullOrWhiteSpace(preferredModelOverride);
-        bool hasMismatchWithPreferred = !isDedicatedOverride && hasPreferred && preferredLoaded == null && loaded.Count > 0;
-        if (!hasMismatchWithPreferred)
+        // Reuse the previous choice for this purpose, but never something the caller has
+        // just excluded (e.g. a non-vision model when a vision model is required).
+        string? cached = GetCachedSessionModel(cacheKey);
+        if (!string.IsNullOrWhiteSpace(cached))
         {
-            string? cached = GetCachedSessionModel(cacheKey);
-            if (!string.IsNullOrWhiteSpace(cached))
-            {
-                var cachedLoaded = loaded.FirstOrDefault(m => string.Equals(m.Id, cached, StringComparison.OrdinalIgnoreCase));
-                if (cachedLoaded != null)
-                    return cachedLoaded.Id;
-            }
+            var cachedLoaded = loaded.FirstOrDefault(m => string.Equals(m.Id, cached, StringComparison.OrdinalIgnoreCase));
+            if (cachedLoaded != null)
+                return cachedLoaded.Id;
         }
 
-        // Smart auto-choice only when there is no preferred model conflict.
-        if (!hasPreferred && loaded.Count == 1)
+        // Smart auto-choice when there is nothing preferred to honour.
+        if (string.IsNullOrEmpty(preferred) && loaded.Count == 1)
         {
             CacheSessionModel(cacheKey, loaded[0].Id);
             return loaded[0].Id;
         }
 
-        string title = taskKind == LlmTaskKind.Vision ? "Select Vision Model" : "Select Model";
-        string infoText;
-
-        if (loaded.Count == 0)
-        {
-            infoText = taskKind == LlmTaskKind.Vision
-                ? "No vision model is currently loaded. Select any vision-capable model and click 'Use Selected'. The model will be loaded if needed."
-                : "No model is currently loaded. Select a model and click 'Use Selected'. The model will be loaded if needed.";
-        }
-        else if (hasPreferred && preferredLoaded == null)
-        {
-            infoText = $"Preferred model '{preferredModel}' is not currently loaded. Choose a loaded model, or choose any model and load it.";
-        }
-        else
-        {
-            infoText = loaded.Count > 1
-                ? "Multiple models are loaded. Choose the one to use for this task."
-                : "Select a model to use for this task.";
-        }
-
-        // Dedicated-override tasks (e.g. Image Viewer OCR) write the model back to the
-        // OCR default slot instead of the assistant default.
-        bool ocrDefaultTarget = preferredModelOverride != null && taskKind == LlmTaskKind.Vision;
+        string title = requireVision ? "Select Vision Model" : "Select Model";
+        string infoText = infoTextOverride ?? (requireVision
+            ? (loaded.Count == 0
+                ? "No vision model is currently loaded. Select a vision-capable model and click 'Use Selected'. The model will be loaded if needed."
+                : "Multiple vision models are loaded. Choose the one to use for this task.")
+            : (loaded.Count == 0
+                ? "No model is currently loaded. Select a model and click 'Use Selected'. The model will be loaded if needed."
+                : loaded.Count > 1
+                    ? "Multiple models are loaded. Choose the one to use for this task."
+                    : "Select a model to use for this task."));
 
         using var selector = new LlmModelSelectorForm(
-            _modelManager, serverApiUrl, usage, taskKind, preferredModel, title, infoText,
-            showLoadUnloadControls: !LlmModelManager.IsLlamaCppProvider,
-            ocrDefaultTarget: ocrDefaultTarget);
+            _modelManager, serverApiUrl, purpose, requireVision, preferred, title, infoText,
+            showLoadUnloadControls: !LlmModelManager.IsLlamaCppProvider);
         var result = owner != null ? selector.ShowDialog(owner) : selector.ShowDialog();
         if (result != DialogResult.OK || string.IsNullOrWhiteSpace(selector.SelectedModelId))
             return null;
@@ -288,8 +340,8 @@ public class LlmService
         throw new InvalidOperationException(lastError);
     }
 
-    private static string BuildSessionKey(LlmUsageKind usage, LlmTaskKind taskKind, string serverApiUrl)
-        => $"{usage}:{taskKind}|{AppSettings.Current?.LlmProvider?.Trim()}|{GetServerBaseUrl(serverApiUrl).TrimEnd('/')}";
+    private static string BuildSessionKey(LlmModelPurpose purpose, string serverApiUrl)
+        => $"{purpose}|{AppSettings.Current?.LlmProvider?.Trim()}|{GetServerBaseUrl(serverApiUrl).TrimEnd('/')}";
 
     private static string? GetCachedSessionModel(string key)
     {
@@ -307,19 +359,9 @@ public class LlmService
         }
     }
 
-    private static List<LlmModelInfo> FilterCandidates(List<LlmModelInfo> models, LlmTaskKind taskKind)
-    {
-        if (taskKind == LlmTaskKind.Vision)
-            return models.Where(m => m.IsVision).ToList();
-        return models.ToList();
-    }
-
-    private static string BuildNoModelMessage(LlmTaskKind taskKind)
+    private static string BuildNoModelMessage()
     {
         string provider = LlmModelManager.IsLlamaCppProvider ? "llama.cpp" : "LM Studio";
-        if (taskKind == LlmTaskKind.Vision)
-            return $"No vision-capable models were found in {provider}.\nLoad a vision model and try again.";
-
         return $"No models were found in {provider}.\nLoad a model and try again.";
     }
 

@@ -328,6 +328,7 @@ public static class LlmParsers
                     MaxDepth = ReadJsonInt(cmd, "max_depth"),
                     Exclude = cmd.TryGetProperty("exclude", out var excl) ? excl.GetString() : null,
                     Query = cmd.TryGetProperty("query", out var query) ? query.GetString() : null,
+                    Question = cmd.TryGetProperty("question", out var question) ? question.GetString() : null,
                     IgnoreCase = ReadJsonBoolDefaultTrue(cmd, "ignore_case"),
                     Context = cmd.TryGetProperty("context", out var ctx) && ctx.ValueKind == JsonValueKind.True,
                     Tags = cmd.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array
@@ -577,6 +578,7 @@ public static class LlmParsers
 
         return cmd.Equals("list_dir", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("read", StringComparison.OrdinalIgnoreCase) ||
+               cmd.Equals("read_image", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("search", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("search_tags", StringComparison.OrdinalIgnoreCase) ||
                cmd.Equals("grep", StringComparison.OrdinalIgnoreCase) ||
