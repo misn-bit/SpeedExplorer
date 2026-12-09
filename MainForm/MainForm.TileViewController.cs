@@ -33,12 +33,7 @@ public partial class MainForm
         private bool _isTileView;
         private bool _refreshLargeIconsOnNextPopulate;
         private System.Windows.Forms.Timer? _populateTimer;
-        private System.Windows.Forms.Timer? _deferredUniqueLoadTimer;
         private readonly Dictionary<string, List<ListViewItem>> _iconBindings = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _scheduledUniqueLoads = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _deferredUniqueSet = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Queue<string> _deferredUniqueQueue = new();
-        private bool _useDeferredUniqueLoading;
         private int _nextPopulateIndex;
         private int _populateTotal;
         private bool _isPopulating;
@@ -52,14 +47,11 @@ public partial class MainForm
         // are O(n^2) overall and hang on huge folders; big chunks keep each
         // tick short and the total population fast.
         private const int BasicTileChunkSize = 1024;
+        // The very first chunk only needs to fill the viewport so the first
+        // items appear immediately; the rest streams in via the populate timer.
+        private const int FirstTileChunkSize = 256;
         private const int BasicTileBatchMaxPerTick = 2048;
         private const int PopulateTimeBudgetMs = 6;
-        private const int LargeFolderUniqueDeferThreshold = 5000;
-        private const int ImmediateUniqueBudget = 320;
-        private const int DeferredUniqueTimerMs = 100;
-        private const int DeferredUniqueLoadsPerTick = 24;
-        private const int DeferredLoadPendingCap = 320;
-
         public bool IsTileView => _isTileView;
 
         public TileViewController(MainForm owner)
@@ -130,6 +122,7 @@ public partial class MainForm
                 else
                 {
                     _refreshLargeIconsOnNextPopulate = false;
+                    _owner._iconLoadService?.DiscardQueuedLowPriorityLoads();
                     CancelPopulation();
                     _owner._listView.View = View.Details;
                     _owner._listView.OwnerDraw = true;
@@ -198,6 +191,7 @@ public partial class MainForm
             else
             {
                 _refreshLargeIconsOnNextPopulate = false;
+                _owner._iconLoadService?.DiscardQueuedLowPriorityLoads();
                 bool alreadyDetailsVirtual =
                     _owner._listView.View == View.Details &&
                     _owner._listView.VirtualMode &&
@@ -251,6 +245,9 @@ public partial class MainForm
             refreshLargeIcons |= _refreshLargeIconsOnNextPopulate;
             _refreshLargeIconsOnNextPopulate = false;
 
+            // A new tile population invalidates low-priority thumbnail work
+            // left over from the previous folder or viewport.
+            _owner._iconLoadService?.DiscardQueuedLowPriorityLoads();
             CancelPopulation();
             _owner._listView.VirtualMode = false;
             _owner._listView.VirtualListSize = 0;
@@ -259,7 +256,6 @@ public partial class MainForm
             int total = State.Items.Count;
             if (total == 0) return;
             _populateTotal = total;
-            _useDeferredUniqueLoading = total >= LargeFolderUniqueDeferThreshold;
 
             if (total <= AsyncPopulateThreshold)
             {
@@ -268,10 +264,10 @@ public partial class MainForm
                 return;
             }
 
-            // Large folder: materialize a first chunk of basic tiles
-            // synchronously so the viewport is never empty, then stream the
-            // rest via the populate timer.
-            int firstBatch = Math.Min(BasicTileChunkSize, total);
+            // Large folder: materialize a small first chunk of basic tiles
+            // synchronously so the first items appear immediately, then stream
+            // the rest via the populate timer.
+            int firstBatch = Math.Min(FirstTileChunkSize, total);
             AddBasicTileBatch(0, firstBatch);
             QueueIconsForVisibleItems(prioritize: true, refreshLargeIcons: refreshLargeIcons);
             _nextPopulateIndex = firstBatch;
@@ -298,12 +294,7 @@ public partial class MainForm
             _nextPopulateIndex = 0;
             _populateTotal = 0;
             _populateTimer?.Stop();
-            _deferredUniqueLoadTimer?.Stop();
             _iconBindings.Clear();
-            _scheduledUniqueLoads.Clear();
-            _deferredUniqueSet.Clear();
-            _deferredUniqueQueue.Clear();
-            _useDeferredUniqueLoading = false;
         }
 
         public void RegisterIconBinding(string key, ListViewItem listItem)
@@ -330,7 +321,6 @@ public partial class MainForm
             if (!_iconBindings.TryGetValue(key, out var items) || items.Count == 0)
                 return;
 
-            bool changed = false;
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -341,34 +331,11 @@ public partial class MainForm
                         continue;
                     if (!string.Equals(item.ImageKey, key, StringComparison.OrdinalIgnoreCase))
                         item.ImageKey = key;
-                    changed = true;
                 }
                 catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
             }
 
             _iconBindings.Remove(key);
-            if (changed)
-                _owner._listView.Invalidate();
-
-            _deferredUniqueSet.Remove(key);
-        }
-
-        public bool ShouldQueueUniqueIconNow(string key)
-        {
-            if (string.IsNullOrWhiteSpace(key))
-                return false;
-            if (_scheduledUniqueLoads.Contains(key))
-                return false;
-
-            _scheduledUniqueLoads.Add(key);
-
-            if (!_isTileView || !_useDeferredUniqueLoading || _scheduledUniqueLoads.Count <= ImmediateUniqueBudget)
-                return true;
-
-            _deferredUniqueSet.Add(key);
-            _deferredUniqueQueue.Enqueue(key);
-            EnsureDeferredUniqueLoadTimer();
-            return false;
         }
 
         public void QueueIconsForVisibleItems(bool prioritize, bool refreshLargeIcons = false)
@@ -381,26 +348,14 @@ public partial class MainForm
             if (itemCount == 0)
                 return;
 
-            int top = 0;
-            int tileWidth = Math.Max(1, lv.TileSize.Width);
-            int tileHeight = Math.Max(1, lv.TileSize.Height);
-            try
-            {
-                top = lv.TopItem?.Index ?? 0;
-                if (top >= 0 && top < itemCount)
-                {
-                    Rectangle bounds = lv.GetItemRect(top, ItemBoundsPortion.Entire);
-                    if (bounds.Width > 0) tileWidth = bounds.Width;
-                    if (bounds.Height > 0) tileHeight = bounds.Height;
-                }
-            }
-            catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            List<int> visibleIndices = GetVisibleTileIndices(lv, itemCount);
+            if (visibleIndices.Count == 0)
+                return;
 
-            top = Math.Clamp(top, 0, itemCount - 1);
-            int visibleRows = Math.Max(1, (lv.ClientSize.Height + tileHeight - 1) / tileHeight + 1);
-            int visibleColumns = Math.Max(1, (lv.ClientSize.Width + tileWidth - 1) / tileWidth + 1);
-            int visibleItems = Math.Clamp((visibleRows * visibleColumns) + 8, 1, 256);
-            int limit = Math.Min(top + visibleItems, itemCount);
+            // Only tiles in the current viewport need to retain a binding.
+            // Any in-flight request can still finish; the current viewport
+            // pass below binds it again if it remains visible.
+            _iconBindings.Clear();
 
             var settings = AppSettings.Current;
             bool colored = settings.UseSystemIcons;
@@ -409,8 +364,9 @@ public partial class MainForm
             var refreshedLargeKeys = refreshLargeIcons
                 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 : null;
-            for (int i = top; i < limit; i++)
+            for (int visibleIndex = 0; visibleIndex < visibleIndices.Count; visibleIndex++)
             {
+                int i = visibleIndices[visibleIndex];
                 FileItem item = State.Items[i];
                 if (item.IsShellItem || string.IsNullOrWhiteSpace(item.FullPath))
                     continue;
@@ -466,8 +422,9 @@ public partial class MainForm
                     }
 
                     _owner._iconLoadService?.EnsureGenericIcon(genericKey, extLookup, item.IsDirectory, colored);
-                    if (ShouldQueueUniqueIconNow(uniqueKey))
-                        _owner._iconLoadService?.QueueIconLoad(item.FullPath, item.IsDirectory, colored, prioritize: prioritize);
+                    // The service deduplicates requests and promotes an older
+                    // queued request when this tile enters the viewport.
+                    _owner._iconLoadService?.QueueIconLoad(item.FullPath, item.IsDirectory, colored, prioritize: prioritize);
 
                     // Basic tiles have no icon yet; bind them so HandleIconReady
                     // attaches the icon as soon as the load completes.
@@ -509,6 +466,55 @@ public partial class MainForm
                 lv.Invalidate();
         }
 
+        private static List<int> GetVisibleTileIndices(ListView listView, int itemCount)
+        {
+            var visibleIndices = new List<int>(64);
+            int clientWidth = listView.ClientSize.Width;
+            int clientHeight = listView.ClientSize.Height;
+            int tileWidth = listView.TileSize.Width > 0 ? listView.TileSize.Width : 200;
+            int tileHeight = listView.TileSize.Height > 0 ? listView.TileSize.Height : 60;
+            if (clientWidth <= 0 || clientHeight <= 0 || itemCount <= 0)
+                return visibleIndices;
+
+            int sampleX = Math.Min(tileWidth / 2, clientWidth - 1);
+            int topSampleY = 1;
+            ListViewItem? topLeft = listView.GetItemAt(sampleX, topSampleY);
+            if (topLeft == null)
+            {
+                topSampleY = Math.Min(tileHeight / 2, clientHeight - 1);
+                topLeft = listView.GetItemAt(sampleX, topSampleY);
+            }
+            if (topLeft == null || topLeft.Index < 0 || topLeft.Index >= itemCount)
+                return visibleIndices;
+
+            int visibleColumns = Math.Max(1, (clientWidth + tileWidth - 1) / tileWidth);
+            ListViewItem? topRight = listView.GetItemAt(clientWidth - 1, topSampleY);
+            if (topRight != null && topRight.Index >= topLeft.Index)
+            {
+                int measuredColumns = topRight.Index - topLeft.Index + 1;
+                if (measuredColumns <= visibleColumns + 2)
+                    visibleColumns = measuredColumns;
+            }
+
+            int visibleRows = Math.Max(1, (clientHeight + tileHeight - 1) / tileHeight);
+            ListViewItem? bottomLeft = listView.GetItemAt(sampleX, clientHeight - 1);
+            if (bottomLeft != null && bottomLeft.Index >= topLeft.Index)
+            {
+                int rowDelta = bottomLeft.Index - topLeft.Index;
+                if (rowDelta % visibleColumns == 0)
+                    visibleRows = rowDelta / visibleColumns + 1;
+            }
+
+            // Tile items are arranged left-to-right in rows. Hit-test only the
+            // viewport corners to locate the visible range; avoid per-item
+            // geometry queries, which can force a large native list to relayout.
+            int visibleCount = Math.Min(itemCount - topLeft.Index, visibleRows * visibleColumns);
+            for (int offset = 0; offset < visibleCount; offset++)
+                visibleIndices.Add(topLeft.Index + offset);
+
+            return visibleIndices;
+        }
+
         private void EnsurePopulateTimer()
         {
             if (_populateTimer != null)
@@ -518,53 +524,6 @@ public partial class MainForm
             _populateTimer.Tick += (s, e) => ContinuePopulate();
         }
 
-        private void EnsureDeferredUniqueLoadTimer()
-        {
-            if (_deferredUniqueLoadTimer == null)
-            {
-                _deferredUniqueLoadTimer = new System.Windows.Forms.Timer { Interval = DeferredUniqueTimerMs };
-                _deferredUniqueLoadTimer.Tick += (s, e) => PumpDeferredUniqueLoads();
-            }
-
-            if (!_deferredUniqueLoadTimer.Enabled)
-                _deferredUniqueLoadTimer.Start();
-        }
-
-        private void PumpDeferredUniqueLoads()
-        {
-            if (!_isTileView || _owner._listView == null || _owner._listView.IsDisposed)
-            {
-                _deferredUniqueLoadTimer?.Stop();
-                return;
-            }
-
-            if (_deferredUniqueQueue.Count == 0 || _owner._iconLoadService == null)
-            {
-                _deferredUniqueLoadTimer?.Stop();
-                return;
-            }
-
-            int queuedNow = 0;
-            bool colored = AppSettings.Current.UseSystemIcons;
-            while (queuedNow < DeferredUniqueLoadsPerTick && _deferredUniqueQueue.Count > 0)
-            {
-                if (_owner._iconLoadService.PendingCount >= DeferredLoadPendingCap)
-                    break;
-
-                string key = _deferredUniqueQueue.Dequeue();
-                if (!_deferredUniqueSet.Remove(key))
-                    continue;
-                if (_owner._smallIcons.Images.ContainsKey(key))
-                    continue;
-
-                _owner._iconLoadService.QueueIconLoad(key, false, colored);
-                queuedNow++;
-            }
-
-            if (_deferredUniqueQueue.Count == 0)
-                _deferredUniqueLoadTimer?.Stop();
-        }
-
         private void ContinuePopulate()
         {
             if (!_isPopulating || !_isTileView || _owner._listView == null || _owner._listView.IsDisposed)
@@ -572,6 +531,12 @@ public partial class MainForm
                 _populateTimer?.Stop();
                 return;
             }
+
+            // Committing batches forces the native tile list to reflow; doing
+            // that mid-scroll competes with the scroll repaints. Resume once
+            // scrolling has been idle for a moment (the scroll idle timer).
+            if (_owner._listViewInteractionController.IsScrollInteractionActive)
+                return;
 
             if (_nextPopulateIndex >= _populateTotal)
             {
@@ -622,7 +587,12 @@ public partial class MainForm
             var batch = new ListViewItem[count];
             for (int i = 0; i < count; i++)
             {
-                batch[i] = _owner.BuildListViewItem(State.Items[startIndex + i], includeSubItems: false);
+                // Build placeholders synchronously, then queue real icons and
+                // thumbnails only for the visible tile range.
+                batch[i] = _owner._listViewInteractionController.BuildListViewItem(
+                    State.Items[startIndex + i],
+                    includeSubItems: false,
+                    queueIconLoads: false);
             }
             _owner._listView.Items.AddRange(batch);
         }

@@ -17,6 +17,7 @@ internal sealed class IconLoadService : IDisposable
     private readonly Action _requestRepaint;
     private readonly Action<string>? _iconApplied;
     private readonly Func<bool>? _shouldLoadLargeIcons;
+    private readonly Func<IDisposable?>? _beginImageListDetach;
 
     private readonly Dictionary<string, long> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _prioritizedPending = new(StringComparer.OrdinalIgnoreCase);
@@ -32,6 +33,7 @@ internal sealed class IconLoadService : IDisposable
     private volatile bool _suspendLowPriority;
     private int _generation;
     private long _nextRequestId;
+    private long _activeRequestId;
     private int _flushScheduled;
     private Thread? _worker;
 
@@ -64,7 +66,8 @@ internal sealed class IconLoadService : IDisposable
         ImageList largeIcons,
         Action requestRepaint,
         Action<string>? iconApplied = null,
-        Func<bool>? shouldLoadLargeIcons = null)
+        Func<bool>? shouldLoadLargeIcons = null,
+        Func<IDisposable?>? beginImageListDetach = null)
     {
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _smallIcons = smallIcons ?? throw new ArgumentNullException(nameof(smallIcons));
@@ -72,6 +75,7 @@ internal sealed class IconLoadService : IDisposable
         _requestRepaint = requestRepaint ?? throw new ArgumentNullException(nameof(requestRepaint));
         _iconApplied = iconApplied;
         _shouldLoadLargeIcons = shouldLoadLargeIcons;
+        _beginImageListDetach = beginImageListDetach;
     }
 
     /// <summary>
@@ -142,6 +146,7 @@ internal sealed class IconLoadService : IDisposable
 
         void RemoveCached()
         {
+            using var scope = _beginImageListDetach?.Invoke();
             try { _smallIcons.Images.RemoveByKey(keyOrPath); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
             try { _largeIcons.Images.RemoveByKey(keyOrPath); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
         }
@@ -190,6 +195,22 @@ internal sealed class IconLoadService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Drops queued thumbnail work when Tiles settles on a new viewport.
+    /// A currently running extraction is allowed to finish.
+    /// </summary>
+    public void DiscardQueuedLowPriorityLoads()
+    {
+        DiscardQueuedLowPriorityLoads(_visibleQueue);
+        DiscardQueuedLowPriorityLoads(_lowQueue);
+    }
+
+    private void DiscardQueuedLowPriorityLoads(ConcurrentQueue<IconLoadRequest> queue)
+    {
+        while (queue.TryDequeue(out var req))
+            RemovePendingRequest(req);
+    }
+
     public void EnsureGenericIcon(string key, string extension, bool isDirectory, bool colored)
     {
         if (_smallIcons.Images.ContainsKey(key))
@@ -225,8 +246,14 @@ internal sealed class IconLoadService : IDisposable
         IconLoadRequest req;
         lock (_pending)
         {
-            if (_pending.ContainsKey(keyOrPath))
+            if (_pending.TryGetValue(keyOrPath, out long existingRequestId))
             {
+                // A request already being extracted cannot be promoted by
+                // adding a duplicate. Let that one finish and keep its tile
+                // binding current.
+                if (prioritize && !forceReload && _activeRequestId == existingRequestId)
+                    return;
+
                 // Work already queued for an older viewport can be promoted
                 // without waiting for the background queue to reach it.
                 if (!prioritize)
@@ -313,12 +340,22 @@ internal sealed class IconLoadService : IDisposable
                 }
             }
 
-            int currentGen = _generation;
-            if (req.Generation != currentGen || !IsCurrentRequest(req))
+            if (!TryMarkRequestActive(req))
             {
                 RemovePendingRequest(req);
                 continue;
             }
+
+            // Thumbnail extraction is background work. Keep it below the UI
+            // thread's priority so decoding a batch of large images cannot
+            // starve interaction on lower-core machines.
+            try
+            {
+                Thread.CurrentThread.Priority = req.LowPriority
+                    ? ThreadPriority.BelowNormal
+                    : ThreadPriority.Normal;
+            }
+            catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
 
             try
             {
@@ -365,6 +402,10 @@ internal sealed class IconLoadService : IDisposable
                     _largeIcons.ImageSize.Width > 48 ||
                     _smallIcons.ImageSize.Width > 48;
                 bool isUniqueImageThumbnail = isUnique && isImage && AppSettings.Current.ShowThumbnails;
+                bool useSingleTileThumbnailSource =
+                    (_shouldLoadLargeIcons?.Invoke() ?? false) &&
+                    needLarge &&
+                    _largeIcons.ImageSize.Width > _smallIcons.ImageSize.Width;
 
                 // Large unique shell icons are expensive to extract. For tile
                 // and other high-resolution views, ask the shell once at the
@@ -385,16 +426,35 @@ internal sealed class IconLoadService : IDisposable
                 if (isImage && AppSettings.Current.ShowThumbnails)
                 {
                     if (!IsCurrentRequest(req)) continue;
-                    smallIcon = IconHelper.GetThumbnail(lookupPath, _smallIcons.ImageSize.Width);
-                    if (!IsCurrentRequest(req))
+
+                    if (useSingleTileThumbnailSource)
                     {
-                        try { smallIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                        continue;
-                    }
-                    if (needLarge && smallIcon != null)
+                        // Tiles need both ImageList sizes, but asking the shell
+                        // for each size separately doubles thumbnail extraction.
+                        // Fetch the larger tile thumbnail once and derive the
+                        // paired small image from it.
                         largeIcon = IconHelper.GetThumbnail(lookupPath, _largeIcons.ImageSize.Width);
-                    else if (smallIcon != null)
-                        largeIcon = ResizeBitmapNoDispose(smallIcon, _largeIcons.ImageSize.Width);
+                        if (!IsCurrentRequest(req))
+                        {
+                            try { largeIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                            continue;
+                        }
+                        if (largeIcon != null)
+                            smallIcon = ResizeBitmapNoDispose(largeIcon, _smallIcons.ImageSize.Width);
+                    }
+                    else
+                    {
+                        smallIcon = IconHelper.GetThumbnail(lookupPath, _smallIcons.ImageSize.Width);
+                        if (!IsCurrentRequest(req))
+                        {
+                            try { smallIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                            continue;
+                        }
+                        if (needLarge && smallIcon != null)
+                            largeIcon = IconHelper.GetThumbnail(lookupPath, _largeIcons.ImageSize.Width);
+                        else if (smallIcon != null)
+                            largeIcon = ResizeBitmapNoDispose(smallIcon, _largeIcons.ImageSize.Width);
+                    }
                 }
 
                 if (smallIcon != null && largeIcon == null)
@@ -480,6 +540,21 @@ internal sealed class IconLoadService : IDisposable
             return _pending.TryGetValue(req.KeyOrPath, out long requestId) && requestId == req.RequestId;
     }
 
+    private bool TryMarkRequestActive(IconLoadRequest req)
+    {
+        if (req.Generation != _generation)
+            return false;
+
+        lock (_pending)
+        {
+            if (!_pending.TryGetValue(req.KeyOrPath, out long requestId) || requestId != req.RequestId)
+                return false;
+
+            _activeRequestId = req.RequestId;
+            return true;
+        }
+    }
+
     private void RemovePendingRequest(IconLoadRequest req)
     {
         lock (_pending)
@@ -489,6 +564,8 @@ internal sealed class IconLoadService : IDisposable
                 _pending.Remove(req.KeyOrPath);
                 _prioritizedPending.Remove(req.KeyOrPath);
             }
+            if (_activeRequestId == req.RequestId)
+                _activeRequestId = 0;
         }
     }
 
@@ -523,82 +600,101 @@ internal sealed class IconLoadService : IDisposable
         int processed = 0;
         List<string>? appliedKeys = null;
 
-        while (processed < 64 && _ready.TryDequeue(out var ready))
+        // Keep Tile mode responsive on image-heavy folders by applying one
+        // worker result per UI callback and coalescing repaint through the timer.
+        int maxReadyPerFlush = _shouldLoadLargeIcons?.Invoke() == true ? 1 : 64;
+
+        // Mutating an ImageList bound to a huge concrete Tile list forces the
+        // ListView to re-sync every item on the change notification: measured
+        // at ~290ms per add with 40k items, growing to seconds once many items
+        // carry image keys. Detaching the lists for the duration of the
+        // mutation avoids that; the rebind is cheap and happens before any
+        // paint can interleave (same UI callback). The owner's callback
+        // returns null outside Tiles mode, where the list is virtual anyway.
+        IDisposable? imageListScope = _beginImageListDetach?.Invoke();
+        try
         {
-            processed++;
-            try
+            while (processed < maxReadyPerFlush && _ready.TryDequeue(out var ready))
             {
-                if (ready.Generation != _generation)
-                    continue;
-                if (ready.SmallIcon == null || ready.LargeIcon == null)
-                    continue;
-
-                bool isUnique = ready.KeyOrPath.Contains("\\") || ready.KeyOrPath.Contains("/");
-                bool isCached = _smallIcons.Images.ContainsKey(ready.KeyOrPath) ||
-                                _largeIcons.Images.ContainsKey(ready.KeyOrPath);
-                if (isCached)
+                processed++;
+                try
                 {
-                    if (ready.ForceReload)
+                    if (ready.Generation != _generation)
+                        continue;
+                    if (ready.SmallIcon == null || ready.LargeIcon == null)
+                        continue;
+
+                    bool isUnique = ready.KeyOrPath.Contains("\\") || ready.KeyOrPath.Contains("/");
+                    bool isCached = _smallIcons.Images.ContainsKey(ready.KeyOrPath) ||
+                                    _largeIcons.Images.ContainsKey(ready.KeyOrPath);
+                    if (isCached)
                     {
-                        // Keep the existing indices stable: ListView items and
-                        // the paired small/large lists share those indices.
-                        int smallIndex = _smallIcons.Images.IndexOfKey(ready.KeyOrPath);
-                        int largeIndex = _largeIcons.Images.IndexOfKey(ready.KeyOrPath);
-                        if (smallIndex >= 0)
-                            _smallIcons.Images[smallIndex] = ready.SmallIcon;
-                        else
-                            _smallIcons.Images.Add(ready.KeyOrPath, ready.SmallIcon);
-
-                        if (largeIndex >= 0)
-                            _largeIcons.Images[largeIndex] = ready.LargeIcon;
-                        else
-                            _largeIcons.Images.Add(ready.KeyOrPath, ready.LargeIcon);
-
-                        ready.SmallIcon = null;
-                        ready.LargeIcon = null;
-                        anyAdded = true;
-                        if (_iconApplied != null)
+                        if (ready.ForceReload)
                         {
-                            appliedKeys ??= new List<string>(8);
-                            appliedKeys.Add(ready.KeyOrPath);
+                            // Keep the existing indices stable: ListView items and
+                            // the paired small/large lists share those indices.
+                            int smallIndex = _smallIcons.Images.IndexOfKey(ready.KeyOrPath);
+                            int largeIndex = _largeIcons.Images.IndexOfKey(ready.KeyOrPath);
+                            if (smallIndex >= 0)
+                                _smallIcons.Images[smallIndex] = ready.SmallIcon;
+                            else
+                                _smallIcons.Images.Add(ready.KeyOrPath, ready.SmallIcon);
+
+                            if (largeIndex >= 0)
+                                _largeIcons.Images[largeIndex] = ready.LargeIcon;
+                            else
+                                _largeIcons.Images.Add(ready.KeyOrPath, ready.LargeIcon);
+
+                            ready.SmallIcon = null;
+                            ready.LargeIcon = null;
+                            anyAdded = true;
+                            if (_iconApplied != null)
+                            {
+                                appliedKeys ??= new List<string>(8);
+                                appliedKeys.Add(ready.KeyOrPath);
+                            }
+                            continue;
                         }
-                        continue;
+
+                        if (!isUnique)
+                            continue;
+
+                        try
+                        {
+                            _smallIcons.Images.RemoveByKey(ready.KeyOrPath);
+                            _largeIcons.Images.RemoveByKey(ready.KeyOrPath);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
                     }
 
-                    if (!isUnique)
-                        continue;
-
-                    try
+                    _smallIcons.Images.Add(ready.KeyOrPath, ready.SmallIcon);
+                    _largeIcons.Images.Add(ready.KeyOrPath, ready.LargeIcon);
+                    ready.SmallIcon = null;
+                    ready.LargeIcon = null;
+                    anyAdded = true;
+                    if (_iconApplied != null)
                     {
-                        _smallIcons.Images.RemoveByKey(ready.KeyOrPath);
-                        _largeIcons.Images.RemoveByKey(ready.KeyOrPath);
-                    }
-                    catch
-                    {
-                        continue;
+                        appliedKeys ??= new List<string>(8);
+                        appliedKeys.Add(ready.KeyOrPath);
                     }
                 }
-
-                _smallIcons.Images.Add(ready.KeyOrPath, ready.SmallIcon);
-                _largeIcons.Images.Add(ready.KeyOrPath, ready.LargeIcon);
-                ready.SmallIcon = null;
-                ready.LargeIcon = null;
-                anyAdded = true;
-                if (_iconApplied != null)
+                catch (Exception ex)
                 {
-                    appliedKeys ??= new List<string>(8);
-                    appliedKeys.Add(ready.KeyOrPath);
+                    Debug.WriteLine($"IconLoadService.FlushReadyQueueOnUi error for '{ready.KeyOrPath}': {ex.Message}");
+                }
+                finally
+                {
+                    try { ready.SmallIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                    try { ready.LargeIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
                 }
             }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"IconLoadService.FlushReadyQueueOnUi error for '{ready.KeyOrPath}': {ex.Message}");
-            }
-            finally
-            {
-                try { ready.SmallIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                try { ready.LargeIcon?.Dispose(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-            }
+        }
+        finally
+        {
+            imageListScope?.Dispose();
         }
 
         if (anyAdded)

@@ -757,6 +757,62 @@ public partial class MainForm
             _owner.ApplyStoredWindowStateForDisplay();
         }
 
+        /// <summary>
+        /// Detaches the list's ImageLists while the icon service mutates them.
+        /// Every ImageList change on a list bound to a huge concrete Tile view
+        /// forces the control to re-sync all items (measured: ~290ms per add
+        /// at 40k items, several seconds once many items carry image keys),
+        /// which froze the UI on each incoming thumbnail. Rebinding is cheap
+        /// and happens within the same UI callback, so no paint can observe
+        /// the detached state. Only Tiles (concrete items) benefits; the
+        /// virtual Details list has no items to re-sync.
+        /// </summary>
+        private IDisposable? BeginListViewImageListDetach()
+        {
+            var lv = _owner._listView;
+            if (lv == null || lv.IsDisposed || !lv.IsHandleCreated)
+                return null;
+            if (!_owner.IsTileView || lv.VirtualMode)
+                return null;
+
+            ImageList? savedSmall = lv.SmallImageList;
+            ImageList? savedLarge = lv.LargeImageList;
+            try
+            {
+                lv.SmallImageList = null;
+                lv.LargeImageList = null;
+            }
+            catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); return null; }
+
+            return new ListViewImageListRebindScope(lv, savedSmall, savedLarge);
+        }
+
+        private sealed class ListViewImageListRebindScope : IDisposable
+        {
+            private readonly ListView _listView;
+            private readonly ImageList? _small;
+            private readonly ImageList? _large;
+            private bool _disposed;
+
+            public ListViewImageListRebindScope(ListView listView, ImageList? small, ImageList? large)
+            {
+                _listView = listView;
+                _small = small;
+                _large = large;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                if (_listView.IsDisposed)
+                    return;
+                try { _listView.SmallImageList = _small; } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                try { _listView.LargeImageList = _large; } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+            }
+        }
+
         private void TrySetAppIcon()
         {
             try
@@ -780,7 +836,8 @@ public partial class MainForm
                     _owner._tileViewController.HandleIconReady(key);
                     _owner._listViewInteractionController.HandleIconReady(key);
                 },
-                shouldLoadLargeIcons: () => _owner.IsTileView);
+                shouldLoadLargeIcons: () => _owner.IsTileView,
+                beginImageListDetach: BeginListViewImageListDetach);
             _owner._iconLoadService.Start();
 
             _owner._repaintTimer = new System.Windows.Forms.Timer { Interval = 33 };

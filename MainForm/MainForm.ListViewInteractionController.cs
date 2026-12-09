@@ -51,6 +51,8 @@ public partial class MainForm
             {
                 _scrollIdleTimer.Stop();
                 _scrollInProgress = false;
+                if (_owner.IsTileView)
+                    _owner._iconLoadService?.DiscardQueuedLowPriorityLoads();
                 _owner._iconLoadService?.SuspendLowPriority = false;
                 QueueIconsForVisibleRange(prioritize: true);
                 if (_scrollRepaintPending)
@@ -345,13 +347,18 @@ public partial class MainForm
             }
         }
 
-        public ListViewItem BuildListViewItem(FileItem item, bool includeSubItems, bool cacheIconBindings = false, int cacheRowIndex = -1)
+        public ListViewItem BuildListViewItem(
+            FileItem item,
+            bool includeSubItems,
+            bool cacheIconBindings = false,
+            int cacheRowIndex = -1,
+            bool queueIconLoads = true)
         {
             var s = AppSettings.Current;
             // Cached list-mode rows are built without side effects; icon loads
             // for them are queued viewport-by-viewport instead (see
             // QueueIconsForVisibleRange).
-            bool allowQueue = !cacheIconBindings;
+            bool allowQueue = queueIconLoads && !cacheIconBindings;
 
             string imageKey = "";
             string displayName = item.Name;
@@ -409,7 +416,7 @@ public partial class MainForm
                                     // Queue generic placeholder asynchronously (non-blocking for UI).
                                     _owner._iconLoadService?.EnsureGenericIcon(genericKey, extLookup, item.IsDirectory, colored);
                                     // Queue async load for unique icon/thumbnail.
-                                    if (!_owner.IsTileView || _owner._tileViewController.ShouldQueueUniqueIconNow(uniqueKey))
+                                    if (!_owner.IsTileView || queueIconLoads)
                                         _owner._iconLoadService?.QueueIconLoad(item.FullPath, item.IsDirectory, colored);
                                 }
 
@@ -496,7 +503,7 @@ public partial class MainForm
                 pendingResolvedKey = null;
             }
 
-            if (_owner.IsTileView && !string.IsNullOrEmpty(pendingUniqueKey))
+            if (_owner.IsTileView && queueIconLoads && !string.IsNullOrEmpty(pendingUniqueKey))
             {
                 if (_owner._smallIcons.Images.ContainsKey(pendingUniqueKey))
                     lvi.ImageKey = pendingUniqueKey;
@@ -504,7 +511,7 @@ public partial class MainForm
                     _owner._tileViewController.RegisterIconBinding(pendingUniqueKey, lvi);
             }
 
-            if (_owner.IsTileView && !string.IsNullOrEmpty(pendingResolvedKey))
+            if (_owner.IsTileView && queueIconLoads && !string.IsNullOrEmpty(pendingResolvedKey))
             {
                 if (_owner._smallIcons.Images.ContainsKey(pendingResolvedKey))
                     lvi.ImageKey = pendingResolvedKey;

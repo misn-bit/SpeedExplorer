@@ -1384,6 +1384,12 @@ public partial class MainForm
 
     private void QueueGenericIconsWarmup(List<FileItem> source)
     {
+        // Tiles queue generic icons only as their items enter the viewport.
+        // A folder-wide warmup can otherwise put offscreen work ahead of the
+        // first visible thumbnails.
+        if (IsTileView)
+            return;
+
         if (_iconLoadService == null || source == null || source.Count == 0)
             return;
 
