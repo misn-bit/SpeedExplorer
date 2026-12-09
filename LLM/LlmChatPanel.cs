@@ -33,6 +33,123 @@ public class LlmInputTextBox : TextBox
 }
 
 /// <summary>
+/// The agent's input row: status text and the clear-chat button on the left, the prompt box
+/// taking a bounded slice of the width, Send right behind it. Positioned by hand because the
+/// old layout stacked a status row above a Fill-docked box, and docking that box stretched it
+/// across the whole window - which is where the empty band above and below the field came from.
+/// </summary>
+public sealed class ChatInputBar : Panel
+{
+    /// <summary>Height of the bar itself; the row inside gets this minus the padding.</summary>
+    public const int BarHeightPx = 40;
+
+    private int Scale(int pixels) => (int)(pixels * (DeviceDpi / 96.0));
+
+    public Label Status { get; }
+    public Button Clear { get; }
+    public LlmInputTextBox Box { get; }
+    public Button Send { get; }
+
+    public ChatInputBar()
+    {
+        Dock = DockStyle.Bottom;
+        BackColor = Color.FromArgb(35, 35, 35);
+
+        Status = new Label
+        {
+            Text = "Agent",
+            ForeColor = Color.Gray,
+            Font = new Font("Segoe UI", 9, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true
+        };
+
+        Clear = new Button
+        {
+            Text = "\U0001F5D1",
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.Transparent,
+            ForeColor = Color.Gray,
+            Cursor = Cursors.Hand,
+            TextAlign = ContentAlignment.MiddleCenter
+        };
+        Clear.FlatAppearance.BorderSize = 0;
+
+        Box = new LlmInputTextBox
+        {
+            BackColor = Color.FromArgb(45, 45, 45),
+            ForeColor = Color.LightGray,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 10)
+        };
+
+        Send = new Button
+        {
+            Text = Localization.T("ai_send"),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(50, 50, 50),
+            ForeColor = Color.LightGray,
+            Cursor = Cursors.Hand
+        };
+        Send.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
+
+        Controls.Add(Box);
+        Controls.Add(Send);
+        Controls.Add(Clear);
+        Controls.Add(Status);
+
+        // Last: assigning Height lays the panel out immediately, and that layout needs children.
+        Height = Scale(BarHeightPx);
+    }
+
+    /// <summary>
+    /// Fraction of the space left after the fixed items that the prompt box may claim. The rest
+    /// stays empty on purpose: the box is a prompt field, not a full-width editor.
+    /// </summary>
+    private const int BoxSharePercent = 70;
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+
+        // The constructor changes Height, which re-enters layout before the children exist.
+        if (Box == null || Send == null || Status == null || Clear == null)
+            return;
+
+        int pad = Scale(6);
+        int rowHeight = Math.Max(Scale(24), Height - pad * 2);
+        int y = pad;
+        int x = pad;
+
+        // Left: agent status ("[Loop 3/30] ..."), then the clear-chat button.
+        int statusWidth = Math.Clamp((int)(Width * 0.22), Scale(70), Scale(190));
+        Status.SetBounds(x, y, statusWidth, rowHeight);
+        x += statusWidth + Scale(2);
+
+        int clearWidth = Scale(28);
+        Clear.SetBounds(x, y + (rowHeight - Scale(22)) / 2, clearWidth, Scale(22));
+        x += clearWidth + Scale(6);
+
+        // Middle/right: prompt box + Send, with the tail of the bar left empty. The upper clamp
+        // bound is raised to the minimum so a very narrow bar degrades instead of throwing.
+        int sendWidth = Scale(64);
+        int available = Width - x - pad - sendWidth - Scale(6);
+        int minBoxWidth = Scale(200);
+        int boxWidth = Math.Clamp(available * BoxSharePercent / 100, minBoxWidth, Math.Max(minBoxWidth, available));
+        // A single-line TextBox reports its font-driven height back, so centre it in the row and
+        // match Send to that height instead of leaving the two edges uneven.
+        Box.SetBounds(x, y + (rowHeight - Box.Height) / 2, boxWidth, rowHeight);
+        Send.SetBounds(x + boxWidth + Scale(6), y, sendWidth, Math.Max(Box.Height, Scale(24)));
+    }
+
+    /// <summary>
+    /// Re-runs the manual layout. Needed after a DPI change, when the control's size may not
+    /// have moved at all and so no resize would otherwise reposition the children.
+    /// </summary>
+    public void Relayout() => OnLayout(new LayoutEventArgs(null, null));
+}
+
+/// <summary>
 /// Agent panel UI: a prompt input plus a transcript overlay. Sits below the file list.
 ///
 /// The panel is agent-only: every prompt runs an autonomous agent loop
@@ -42,8 +159,7 @@ public class LlmInputTextBox : TextBox
 /// </summary>
 public class LlmChatPanel : Panel
 {
-    private readonly TextBox _inputBox;
-    private Panel _inputBoxPanel;
+    private readonly LlmInputTextBox _inputBox;
     private readonly Button _sendButton;
     private string _sendButtonDefaultText = "";
     private readonly Label _statusLabel;
@@ -67,38 +183,11 @@ public class LlmChatPanel : Panel
 
     public void UpdateLayoutForScale()
     {
-        _inputPanel.Height = Scale(74);
+        _inputPanel.Height = Scale(ChatInputBar.BarHeightPx);
         this.Height = _inputPanel.Height;
         this.Padding = Padding.Empty;
+        _inputPanel.Relayout();
 
-        // Header row (status + clear) and the input row live inside the input panel.
-        _inputPanel.Padding = Scale(new Padding(0, 2, 0, 0));
-        foreach (Control c in _inputPanel.Controls)
-        {
-            if (c is FlowLayoutPanel header)
-            {
-                header.Height = Scale(24);
-                header.Margin = Scale(new Padding(0));
-                header.Padding = Scale(new Padding(0, 2, 0, 0));
-                foreach (Control h in header.Controls)
-                {
-                    if (h == _statusLabel)
-                    {
-                        h.Width = Scale(120);
-                        h.Height = Scale(20);
-                        h.Margin = Scale(new Padding(0, 0, 10, 0));
-                    }
-                    else if (h == _clearHistoryBtn)
-                    {
-                        h.Width = Scale(30);
-                        h.Height = Scale(20);
-                    }
-                }
-            }
-        }
-
-        _sendButton.Width = Scale(60);
-        SyncSendButtonHeight();
         if (_isExpanded)
             UpdateHistoryOverlayBounds();
     }
@@ -114,12 +203,12 @@ public class LlmChatPanel : Panel
     /// transcript and the input box, which was the only - and very awkward - resize affordance.
     /// </summary>
     private Panel _resizeHandle;
-    private Panel _inputPanel;
+    private readonly ChatInputBar _inputPanel;
     private bool _isResizing;
     private int _resizeStartCursorY;
     private int _resizeStartTotalHeight;
     private int _lastHeight = 0;
-    private Button _clearHistoryBtn;
+    private readonly Button _clearHistoryBtn;
     private bool _allowExpandOnFocus;
     private bool _isExpanded;
     private int _sendInProgress;
@@ -131,7 +220,7 @@ public class LlmChatPanel : Panel
     {
         _llmService = new LlmService();
 
-        this.Height = Scale(74);
+        this.Height = Scale(ChatInputBar.BarHeightPx);
         this.Dock = DockStyle.Bottom;
         this.BackColor = Color.FromArgb(35, 35, 35);
         this.Padding = Padding.Empty; // Reset padding for custom layout
@@ -171,97 +260,24 @@ public class LlmChatPanel : Panel
         _historyContainer.Controls.Add(_historyBox);
         this.Controls.Add(_historyContainer);
 
-        // 3. Input Panel (Bottom)
-        _inputPanel = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            Height = Scale(74), // Fixed height for input area
-            Padding = Scale(new Padding(8, 6, 8, 8))
-        };
+        // 3. Input row (status + clear on the left, prompt box, Send)
+        _inputPanel = new ChatInputBar();
 
-        // Header (status + clear button) inside Input Panel
-        var headerPanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = Scale(24),
-            FlowDirection = FlowDirection.LeftToRight,
-            Margin = Scale(new Padding(0)),
-            Padding = Scale(new Padding(0, 2, 0, 0))
-        };
+        _statusLabel = _inputPanel.Status;
+        _clearHistoryBtn = _inputPanel.Clear;
+        _inputBox = _inputPanel.Box;
+        _sendButton = _inputPanel.Send;
 
-        _statusLabel = new Label
-        {
-            Text = "Agent",
-            ForeColor = Color.Gray,
-            Font = new Font("Segoe UI", 9, FontStyle.Bold),
-            Width = Scale(120),
-            Height = Scale(20),
-            TextAlign = ContentAlignment.MiddleLeft,
-            Margin = Scale(new Padding(0, 0, 10, 0)),
-            AutoEllipsis = true
-        };
-
-        // Clear Transcript Button
-        _clearHistoryBtn = new Button
-        {
-            Text = "🗑",
-            Width = Scale(30),
-            Height = Scale(20),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.Transparent,
-            ForeColor = Color.Gray,
-            Cursor = Cursors.Hand,
-            Margin = Scale(new Padding(5, 0, 0, 0)),
-            TextAlign = ContentAlignment.MiddleCenter
-        };
-        _clearHistoryBtn.FlatAppearance.BorderSize = 0;
         _clearHistoryBtn.Click += (sender, e) => ClearHistory();
         new ToolTip().SetToolTip(_clearHistoryBtn, Localization.T("ai_clear_history"));
 
-        headerPanel.Controls.Add(_statusLabel);
-        headerPanel.Controls.Add(_clearHistoryBtn);
-
-        // Input Box & Send Button
-        _inputBoxPanel = new Panel
-        {
-            Dock = DockStyle.Fill,
-            Padding = Scale(new Padding(0, 2, 0, 0))
-        };
-
-        _sendButton = new Button
-        {
-            Text = Localization.T("ai_send"),
-            Width = Scale(60),
-            Dock = DockStyle.Right,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(50, 50, 50),
-            ForeColor = Color.LightGray,
-            Cursor = Cursors.Hand,
-            Height = Scale(26)
-        };
-        _sendButton.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
         _sendButton.Click += SendButton_Click;
         _sendButtonDefaultText = _sendButton.Text;
 
-        _inputBox = new LlmInputTextBox
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.LightGray,
-            BorderStyle = BorderStyle.FixedSingle,
-            Font = new Font("Segoe UI", 10)
-        };
         _inputBox.KeyDown += InputBox_KeyDown;
         _inputBox.MouseDown += (src, e) => _allowExpandOnFocus = true;
         _inputBox.GotFocus += (src, e) => OnInputFocus();
         _inputBox.LostFocus += (src, e) => OnInputBlur();
-        _inputBox.SizeChanged += (s, e) => SyncSendButtonHeight();
-
-        _inputBoxPanel.Controls.Add(_inputBox);
-        _inputBoxPanel.Controls.Add(_sendButton);
-
-        _inputPanel.Controls.Add(_inputBoxPanel);
-        _inputPanel.Controls.Add(headerPanel);
 
         this.Controls.Add(_inputPanel);
 
@@ -278,12 +294,6 @@ public class LlmChatPanel : Panel
 
         if (!HasAnyChatFocus())
             CollapsePanel();
-    }
-
-    private void SyncSendButtonHeight()
-    {
-        if (_sendButton == null || _inputBox == null) return;
-        _sendButton.Height = Math.Max(Scale(24), _inputBox.Height);
     }
 
     private void ResizeHandle_MouseDown(object? sender, MouseEventArgs e)
