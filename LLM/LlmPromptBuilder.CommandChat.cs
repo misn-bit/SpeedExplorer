@@ -4,7 +4,7 @@ namespace SpeedExplorer;
 
 public static partial class LlmPromptBuilder
 {
-    public static string GetSystemPrompt(bool taggingEnabled, bool searchEnabled, bool hasFullContext, bool thinkingEnabled)
+    public static string GetSystemPrompt(bool hasFullContext, bool thinkingEnabled)
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are a file organizer assistant.");
@@ -20,8 +20,7 @@ public static partial class LlmPromptBuilder
             sb.AppendLine("- {\"cmd\":\"move\",\"pattern\":\"*.jpg\",\"to\":\"./Images\"} : Moves files matching a glob pattern.");
         sb.AppendLine("- {\"cmd\":\"rename\",\"file\":\"oldname.txt\",\"newName\":\"newname.md\"} : Renames a single file.");
         sb.AppendLine("- {\"cmd\":\"create_file\",\"name\":\"script.py\",\"content\":\"print('hello')\"} : Creates a new file.");
-        if (taggingEnabled)
-            sb.AppendLine("- {\"cmd\":\"tag\",\"files\":[\"photo.jpg\"],\"tags\":[\"nature\",\"sunset\"]} : Adds tags.");
+        sb.AppendLine("- {\"cmd\":\"tag\",\"files\":[\"photo.jpg\"],\"tags\":[\"nature\",\"sunset\"]} : Adds tags.");
 
         sb.AppendLine();
         sb.AppendLine("Rules:");

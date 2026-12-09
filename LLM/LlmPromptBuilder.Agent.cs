@@ -6,7 +6,7 @@ namespace SpeedExplorer;
 
 public static partial class LlmPromptBuilder
 {
-    public static string GetAgenticSystemPrompt(bool taggingEnabled, bool searchEnabled)
+    public static string GetAgenticSystemPrompt()
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are an autonomous file system agent working in an open file explorer window.");
@@ -28,11 +28,9 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("- {\"cmd\":\"list_dir\",\"path\":\"./Folder\",\"include_metadata\":true} : list a directory (path may be relative or absolute, e.g. \"./\").");
         sb.AppendLine("- {\"cmd\":\"read\",\"path\":\"file.txt\"} : read the contents of a text file. Use this to sort or classify files by content.");
         sb.AppendLine("- {\"cmd\":\"read_image\",\"path\":\"photo.jpg\",\"question\":\"what text does this contain?\"} : LOOK at an image (jpg/png/gif/bmp/webp/tiff) with the vision model. 'question' is optional - omit it for a plain description + transcription of visible text. The answer comes back as text; the picture itself is not kept in the conversation, so ask a focused question. Use this instead of guessing from a filename.");
-        if (searchEnabled)
-            sb.AppendLine("- {\"cmd\":\"search\",\"root\":\"./\",\"pattern\":\"*.jpg\"} : recursive search (root may be \"./\" or an absolute path).");
-        if (taggingEnabled)
-            sb.AppendLine("- {\"cmd\":\"search_tags\",\"tags\":[\"important\"]} : find files by tags. Multiple tags AND together by default; add \"match_mode\":\"any\" for OR. Omit 'tags' (or use [\"*\"]) to list ALL tagged files. Results include size, date and each file's full tag list.");
-            sb.AppendLine("- {\"cmd\":\"list_tags\",\"query\":\"report\"} : list known tags with usage counts, most-used first. 'query' is an optional substring filter. Use this to discover what tags exist before searching by them.");
+        sb.AppendLine("- {\"cmd\":\"search\",\"root\":\"./\",\"pattern\":\"*.jpg\"} : recursive search (root may be \"./\" or an absolute path).");
+        sb.AppendLine("- {\"cmd\":\"search_tags\",\"tags\":[\"important\"]} : find files by tags. Multiple tags AND together by default; add \"match_mode\":\"any\" for OR. Omit 'tags' (or use [\"*\"]) to list ALL tagged files. Results include size, date and each file's full tag list.");
+        sb.AppendLine("- {\"cmd\":\"list_tags\",\"query\":\"report\"} : list known tags with usage counts, most-used first. 'query' is an optional substring filter. Use this to discover what tags exist before searching by them.");
         sb.AppendLine("- {\"cmd\":\"grep\",\"query\":\"TODO\",\"pattern\":\"*.cs\"} : search text file CONTENTS for a literal substring. 'pattern' is an optional file glob (default: all files); add \"context\":true for one line around each match. Use this instead of reading files one by one.");
         sb.AppendLine();
         sb.AppendLine("Pagination and filtering (all read commands are paginated - nothing is silently lost):");
@@ -54,8 +52,7 @@ public static partial class LlmPromptBuilder
         sb.AppendLine("- {\"cmd\":\"move\",\"pattern\":\"*.pdf\",\"to\":\"./Destination\"} : move files by glob pattern.");
         sb.AppendLine("- {\"cmd\":\"rename\",\"file\":\"oldname.txt\",\"newName\":\"newname.md\"} : rename one file.");
         sb.AppendLine("- {\"cmd\":\"create_file\",\"name\":\"script.py\",\"content\":\"text\"} : create a new file. 'name' may be a relative subfolder path (e.g. \"scratch/note.txt\"); missing parent folders are created. Auto-renamed on collision.");
-        if (taggingEnabled)
-            sb.AppendLine("- {\"cmd\":\"tag\",\"files\":[\"photo.jpg\"],\"tags\":[\"nature\"]} : add tags.");
+        sb.AppendLine("- {\"cmd\":\"tag\",\"files\":[\"photo.jpg\"],\"tags\":[\"nature\"]} : add tags.");
         sb.AppendLine();
         sb.AppendLine("Rules:");
         sb.AppendLine("1. Prefer one focused step per loop; verify with list_dir/read/search before finishing.");
@@ -68,7 +65,7 @@ public static partial class LlmPromptBuilder
         return sb.ToString();
     }
 
-    public static object GetAgenticJsonSchema(bool taggingEnabled, bool searchEnabled)
+    public static object GetAgenticJsonSchema()
     {
         var createFolderSchema = new { type = "object", properties = new { cmd = new { @const = "create_folder" }, path = new { type = "string" } }, required = new[] { "cmd", "path" }, additionalProperties = false };
         var moveSchema = new { type = "object", properties = new { cmd = new { @const = "move" }, to = new { type = "string" }, files = new { type = "array", items = new { type = "string" } }, pattern = new { type = "string" } }, required = new[] { "cmd", "to" }, additionalProperties = false };
@@ -83,15 +80,12 @@ public static partial class LlmPromptBuilder
         var listTagsSchema = new { type = "object", properties = new { cmd = new { @const = "list_tags" }, query = new { type = "string" }, offset = new { type = "integer" }, limit = new { type = "integer" } }, required = new[] { "cmd" }, additionalProperties = false };
         var tagSchema = new { type = "object", properties = new { cmd = new { @const = "tag" }, files = new { type = "array", items = new { type = "string" } }, tags = new { type = "array", items = new { type = "string" } } }, required = new[] { "cmd", "files", "tags" }, additionalProperties = false };
 
-        var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema, listDirSchema, readSchema, readImageSchema };
-        if (searchEnabled) commandSchemas.Add(searchSchema);
-        commandSchemas.Add(grepSchema);
-        commandSchemas.Add(listTagsSchema); // read-only discovery; harmless even without tagging
-        if (taggingEnabled)
+        var commandSchemas = new List<object>
         {
-            commandSchemas.Add(searchTagsSchema);
-            commandSchemas.Add(tagSchema);
-        }
+            createFolderSchema, moveSchema, renameSchema, createFileSchema,
+            listDirSchema, readSchema, readImageSchema, searchSchema, grepSchema,
+            listTagsSchema, searchTagsSchema, tagSchema
+        };
 
         return new
         {

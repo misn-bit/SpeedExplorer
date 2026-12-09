@@ -204,9 +204,21 @@ public class AppSettings
     public string LlmChatApiUrl { get; set; } = "http://localhost:1234/api/v1/chat";
     public double LlmChatPanelHeightRatio { get; set; } = 0.5; // Stored ratio for history panel height
     public int LlmAgentMaxLoops { get; set; } = 30; // Safety cap on agent loop iterations (not a plan budget)
-    // LLM UI Toggles (agent command set)
-    public bool LlmSearchEnabled { get; set; } = false;
-    public bool LlmTaggingEnabled { get; set; } = false;
+
+    /// <summary>
+    /// Usable context window of the agent's model, in TOKENS (not characters). The agent loop
+    /// keeps its whole prompt - system + directory snapshot + verbatim history + this loop's tool
+    /// results - inside a fraction of it, trimming oldest turns first. Set this to what the model
+    /// actually runs at on the server; too low and the agent forgets its own earlier work, too
+    /// high and the backend starts dropping tokens (or failing) at the end of the prompt.
+    /// </summary>
+    public int LlmAgentContextTokens { get; set; } = 32768;
+
+    /// <summary>
+    /// Ceiling on how many tokens the agent may generate per loop turn. Left unset (0) the backend
+    /// default applies, which on some servers truncates the JSON mid-answer.
+    /// </summary>
+    public int LlmAgentMaxOutputTokens { get; set; } = 2048;
     public bool LlmThinkingEnabled { get; set; } = false; // Batch processing schema hint
     public bool DebugLlmLogging { get; set; } = true;
     

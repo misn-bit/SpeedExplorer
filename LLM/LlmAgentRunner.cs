@@ -51,15 +51,19 @@ public class LlmAgentRunner
     /// </summary>
     private const int SafetyNetChars = 2000;
 
-    /// <summary>
-    /// Char budget for one loop's feedback message. Sized so a single maximum-size tool result
-    /// (24k chars, ~6k tokens) plus the write summaries around it fits without clipping; a
-    /// second full-size result in the same batch is what starts the truncation note.
-    /// </summary>
-    private const int FeedbackBudgetChars = LlmExecutor.MaxToolResultChars;
-
     /// <summary>Extra headroom for loops that also read images (one short report per image).</summary>
     private const int FeedbackBudgetCharsWithImages = 8000;
+
+    /// <summary>
+    /// Rough chars-per-token used to turn the configured context window (a token count, because
+    /// that is what the user knows from their server) into the char budgets this loop works in.
+    /// Deliberately conservative: real text runs ~3.5-4 chars/token, minified or non-Latin text
+    /// fewer, so an underestimate here only means trimming a little earlier.
+    /// </summary>
+    private const int CharsPerToken = 4;
+
+    /// <summary>Smallest context window honoured, so a bad setting cannot starve the run.</summary>
+    private const int MinContextTokens = 4096;
 
     public string LastAgentFinalResponse { get; private set; } = "";
     public LlmAgentRunReport? LastAgentRunReport { get; private set; }
@@ -73,8 +77,6 @@ public class LlmAgentRunner
     public async Task<List<FileOperation>> RunAgenticTaskAsync(
         List<ChatMessage> history,
         string currentDirectory,
-        bool taggingEnabled,
-        bool searchEnabled,
         LlmExecutor executor,
         IProgress<string>? progress,
         string apiUrl,
@@ -95,23 +97,30 @@ public class LlmAgentRunner
         LastAgentFinalResponse = "";
         LastAgentRunReport = null;
 
+        // Context accounting. LlmAgentContextTokens is the user's usable window in TOKENS;
+        // everything below is derived from it in chars so the run cannot outgrow the model.
+        // The window is split in two: half for the verbatim conversation, and the rest stays
+        // available for the system prompt, the directory snapshot and this loop's tool results.
+        int contextChars = Math.Clamp(settings.LlmAgentContextTokens, MinContextTokens, 4_000_000) * CharsPerToken;
+        int historyBudgetChars = Math.Clamp(contextChars / 2, 16_000, 400_000);
+        // Never below one maximum-size tool result, or the budget (not the producer) would be
+        // the thing clipping results - which is exactly the bug this ceiling design removed.
+        int feedbackBudgetChars = Math.Max(LlmExecutor.MaxToolResultChars, contextChars * 35 / 100);
+        // A bigger window can afford to see more of the directory up front, which saves a
+        // list_dir round trip; the snapshot stays bounded either way.
+        int snapshotMaxEntries = Math.Clamp(contextChars / 300, 100, 500);
+
         // App-built snapshot injected at run start; refreshed after any write loop.
         // All disk-bound work below runs on a pool thread: this method is awaited from
         // the UI thread with no ConfigureAwait, so synchronous directory walks and file
         // reads here would otherwise block the message pump and freeze the whole window.
-        string snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory));
+        string snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory, snapshotMaxEntries));
         bool snapshotDirty = false;
 
         // Bounded digest of older summaries dropped from the verbatim conversation.
         // Re-sent inside [Context refresh] messages (never in the system prompt, so the
         // system prefix stays cacheable).
         const int maxVerbatimTurns = 16; // assistant + user feedback pairs kept verbatim
-
-        // Second, size-based bound on the same history. Turn counting alone is not enough now
-        // that one loop's feedback can legally carry a 24k-char tool result: 16 fat turns would
-        // dwarf the context window, while 16 thin turns are trivial. Dropping the oldest pair
-        // keeps the newest evidence (what the agent last saw) intact.
-        const int maxVerbatimFeedbackChars = 96000; // ~24k tokens of verbatim tool output
 
         var conversation = new List<ConvEntry>(); // real message-shaped turns (bounded, append-only)
         int verbatimFeedbackChars = 0; // total chars of the kept feedback turns
@@ -131,21 +140,54 @@ public class LlmAgentRunner
         int totalReadOnlyCommands = 0;
         int totalWriteCommands = 0;
 
-        string basePrompt = LlmPromptBuilder.GetAgenticSystemPrompt(taggingEnabled, searchEnabled);
+        string basePrompt = LlmPromptBuilder.GetAgenticSystemPrompt();
 
         // Stable for the whole run: keeps the system prefix cacheable across loops.
         string systemContent = BuildSystemContent(basePrompt, currentDirectory);
+
+        // Drops the oldest assistant+feedback pair until the verbatim history fits the
+        // configured context window (or the turn cap, whichever bites first). Every dropped
+        // message shifts the token prefix and forces the backend to reprocess, so this runs
+        // only when there is actually something to drop.
+        void TrimHistoryToBudget()
+        {
+            int verbatimTurns = conversation.Count(e => !e.IsContext && e.Role == "assistant");
+            while (verbatimTurns > 0 &&
+                   (verbatimTurns > maxVerbatimTurns || verbatimFeedbackChars > historyBudgetChars))
+            {
+                // Drop oldest assistant turn + its feedback turn, skipping context refreshes.
+                int idx = conversation.FindIndex(e => !e.IsContext);
+                if (idx < 0) break;
+                conversation.RemoveAt(idx); // oldest assistant turn
+                int after = idx;
+                while (after < conversation.Count && conversation[after].IsContext) after++;
+                if (after < conversation.Count)
+                {
+                    verbatimFeedbackChars -= conversation[after].MessageContent.Length;
+                    conversation.RemoveAt(after); // its feedback turn
+                }
+
+                string dropped = turnSummaries.Count > 0 ? turnSummaries[0] : "(older loop)";
+                if (turnSummaries.Count > 0) turnSummaries.RemoveAt(0);
+                digestHistory.Enqueue(dropped);
+                while (digestHistory.Count > maxDigestEntries)
+                    digestHistory.Dequeue();
+
+                verbatimTurns--;
+            }
+        }
 
         while (loopCount < maxLoops)
         {
             cancellationToken.ThrowIfCancellationRequested();
             loopCount++;
+            TrimHistoryToBudget();
 
             // Refresh the snapshot if anything was written in a previous loop.
             bool snapshotRefreshed = snapshotDirty;
             if (snapshotRefreshed)
             {
-                snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory));
+                snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory, snapshotMaxEntries));
                 snapshotDirty = false;
             }
 
@@ -176,13 +218,10 @@ public class LlmAgentRunner
 
             progress?.Report($"[Loop {loopCount}/{maxLoops}] Thinking...");
 
-            var requestData = new
-            {
-                model = model,
-                messages = messages,
-                response_format = LlmPromptBuilder.GetAgenticJsonSchema(taggingEnabled, searchEnabled),
-                stream = false
-            };
+            var requestData = BuildAgentRequest(
+                model,
+                messages,
+                LlmPromptBuilder.GetAgenticJsonSchema());
 
             string json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
             LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount}", "", json);
@@ -261,7 +300,7 @@ public class LlmAgentRunner
             catch (Exception ex)
             {
                 progress?.Report("[Repair] Agent returned malformed JSON. Attempting repair...");
-                var repaired = await TryRepairAgentResponseAsync(requestUrl, model, contentStr, taggingEnabled, searchEnabled, cancellationToken);
+                var repaired = await TryRepairAgentResponseAsync(requestUrl, model, contentStr, cancellationToken);
                 if (repaired != null)
                 {
                     agentResp = repaired;
@@ -349,7 +388,7 @@ public class LlmAgentRunner
             // larger feedback budget than the text-only default.
             string feedback = BuildAgentFeedbackForHistory(
                 feedbackList,
-                FeedbackBudgetChars + (imageFeedback.Count > 0 ? FeedbackBudgetCharsWithImages : 0));
+                feedbackBudgetChars + (imageFeedback.Count > 0 ? FeedbackBudgetCharsWithImages : 0));
 
             // Real per-loop turn in history. Include the commands the model sent
             // so the next loop sees what it already did (and avoids repeating it).
@@ -373,32 +412,9 @@ public class LlmAgentRunner
             verbatimFeedbackChars += feedback.Length;
             turnSummaries.Add($"Loop {loopCount}: {loopSummary}");
 
-            // Bounded history: summarize older turns into the digest. NOTE: every dropped
-            // message shifts the token prefix and forces the backend to reprocess, so we
-            // count real turns (context refresh messages don't count) and the caps are
-            // generous enough that typical runs never trim at all.
-            int verbatimTurns = conversation.Count(e => !e.IsContext && e.Role == "assistant");
-            while (verbatimTurns > maxVerbatimTurns || verbatimFeedbackChars > maxVerbatimFeedbackChars)
-            {
-                // Drop oldest assistant turn + its feedback turn, skipping context refreshes.
-                int idx = conversation.FindIndex(e => !e.IsContext);
-                if (idx < 0) break;
-                conversation.RemoveAt(idx); // oldest assistant turn
-                int after = idx;
-                while (after < conversation.Count && conversation[after].IsContext) after++;
-                if (after < conversation.Count)
-                {
-                    verbatimFeedbackChars -= ((string)conversation[after].MessageContent).Length;
-                    conversation.RemoveAt(after); // its feedback turn
-                }
-                string dropped = turnSummaries.Count > 0 ? turnSummaries[0] : "(older loop)";
-                if (turnSummaries.Count > 0) turnSummaries.RemoveAt(0);
-                digestHistory.Enqueue(dropped);
-                // Trim digest queue.
-                while (digestHistory.Count > maxDigestEntries)
-                    digestHistory.Dequeue();
-                verbatimTurns--;
-            }
+            // History is trimmed BEFORE the next request, not after this one, so the guard
+            // always sees what is actually about to be sent.
+            TrimHistoryToBudget();
         }
 
         if (!completed && string.IsNullOrEmpty(stopReason))
@@ -669,8 +685,6 @@ public class LlmAgentRunner
         string requestUrl,
         string model,
         string rawResponseText,
-        bool taggingEnabled,
-        bool searchEnabled,
         CancellationToken cancellationToken)
     {
         try
@@ -682,13 +696,10 @@ public class LlmAgentRunner
                 new { role = "user", content = $"Malformed output:\n{rawResponseText}" }
             };
 
-            var repairData = new
-            {
-                model = model,
-                messages = repairMessages,
-                response_format = LlmPromptBuilder.GetAgenticJsonSchema(taggingEnabled, searchEnabled),
-                stream = false
-            };
+            var repairData = BuildAgentRequest(
+                model,
+                repairMessages,
+                LlmPromptBuilder.GetAgenticJsonSchema());
             string repairJson = JsonSerializer.Serialize(repairData, new JsonSerializerOptions { WriteIndented = true });
 
             var (success, status, responseString) = await PostLlmRequestAsync(requestUrl, repairJson, cancellationToken);
@@ -711,6 +722,19 @@ public class LlmAgentRunner
             LlmDebugLogger.LogError($"Agent repair exception: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Builds one agent request body. The output ceiling is optional on purpose: when the user
+    /// leaves it at 0 the backend default applies, which is the right choice for servers that
+    /// know better than to guess.
+    /// </summary>
+    private static object BuildAgentRequest(string model, object messages, object responseFormat)
+    {
+        int maxTokens = Math.Clamp(AppSettings.Current.LlmAgentMaxOutputTokens, 0, 131072);
+        return maxTokens > 0
+            ? new { model, messages, response_format = responseFormat, max_tokens = maxTokens, stream = false }
+            : new { model, messages, response_format = responseFormat, stream = false };
     }
 
     /// <summary>

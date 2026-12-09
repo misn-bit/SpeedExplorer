@@ -788,8 +788,6 @@ public class LlmService
     public Task<List<FileOperation>> RunAgenticTaskAsync(
         List<ChatMessage> history,
         string currentDirectory,
-        bool taggingEnabled,
-        bool searchEnabled,
         LlmExecutor executor,
         IProgress<string>? progress,
         string? modelOverride = null,
@@ -798,8 +796,6 @@ public class LlmService
         return AgentRunner.RunAgenticTaskAsync(
             history,
             currentDirectory,
-            taggingEnabled,
-            searchEnabled,
             executor,
             progress,
             ApiUrl,
@@ -820,12 +816,12 @@ public class LlmService
     /// Sends a prompt to the LLM and returns the raw response content.
     /// Supports optional images for Vision models.
     /// </summary>
-    public async Task<string> SendPromptAsync(string userPrompt, string currentDir, bool fullContext, bool taggingEnabled, bool searchEnabled, bool thinkingEnabled, List<string>? imagePaths = null, string? modelOverride = null, CancellationToken cancellationToken = default)
+    public async Task<string> SendPromptAsync(string userPrompt, string currentDir, bool fullContext, bool thinkingEnabled, List<string>? imagePaths = null, string? modelOverride = null, CancellationToken cancellationToken = default)
     {
         string dirContext = fullContext ? LlmPromptBuilder.BuildFullDirectoryContext(currentDir) : LlmPromptBuilder.BuildExtensionContext(currentDir);
         var enrichedPrompt = $"{userPrompt}\n\nContext items in directory:\n{dirContext}";
 
-        string systemPrompt = LlmPromptBuilder.GetSystemPrompt(taggingEnabled, searchEnabled, fullContext, thinkingEnabled);
+        string systemPrompt = LlmPromptBuilder.GetSystemPrompt(fullContext, thinkingEnabled);
 
         // Get settings from AppSettings
         var settings = AppSettings.Current;
@@ -882,7 +878,7 @@ public class LlmService
             {
                 model = model,
                 messages = requestMessages,
-                response_format = LlmPromptBuilder.GetJsonSchema(taggingEnabled, searchEnabled, fullContext, thinkingEnabled),
+                response_format = LlmPromptBuilder.GetJsonSchema(fullContext, thinkingEnabled),
                 stream = false
             };
 
@@ -909,7 +905,7 @@ public class LlmService
             {
                 model = model,
                 messages = messages,
-                response_format = LlmPromptBuilder.GetJsonSchema(taggingEnabled, searchEnabled, fullContext, thinkingEnabled),
+                response_format = LlmPromptBuilder.GetJsonSchema(fullContext, thinkingEnabled),
                 stream = false
             };
 

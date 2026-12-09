@@ -49,11 +49,6 @@ public class LlmChatPanel : Panel
     private readonly Label _statusLabel;
     private readonly LlmService _llmService;
 
-    // Command-set toggles that the agent loop actually consumes (they enable/disable
-    // the search / tag commands and their JSON schema variants).
-    private readonly CheckBox _taggingToggle;
-    private readonly CheckBox _searchToggle;
-
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Func<string>? GetCurrentDirectory { get; set; }
@@ -76,35 +71,33 @@ public class LlmChatPanel : Panel
         this.Height = _inputPanel.Height;
         this.Padding = Padding.Empty;
 
-        if (this.Controls.Count > 1 && this.Controls[1] is FlowLayoutPanel header)
+        // Header row (status + clear) and the input row live inside the input panel.
+        _inputPanel.Padding = Scale(new Padding(0, 2, 0, 0));
+        foreach (Control c in _inputPanel.Controls)
         {
-            header.Height = Scale(24);
-            header.Margin = Scale(new Padding(0));
-            header.Padding = Scale(new Padding(0, 2, 0, 0));
-
-            foreach (Control c in header.Controls)
+            if (c is FlowLayoutPanel header)
             {
-                if (c is Label lbl && lbl.Name != "") // Status label
+                header.Height = Scale(24);
+                header.Margin = Scale(new Padding(0));
+                header.Padding = Scale(new Padding(0, 2, 0, 0));
+                foreach (Control h in header.Controls)
                 {
-                    lbl.Width = Scale(120);
-                    lbl.Height = Scale(20);
-                    lbl.Margin = Scale(new Padding(0, 0, 10, 0));
-                }
-                else if (c is CheckBox cb)
-                {
-                    cb.Margin = Scale(new Padding(0, 1, 15, 0));
+                    if (h == _statusLabel)
+                    {
+                        h.Width = Scale(120);
+                        h.Height = Scale(20);
+                        h.Margin = Scale(new Padding(0, 0, 10, 0));
+                    }
+                    else if (h == _clearHistoryBtn)
+                    {
+                        h.Width = Scale(30);
+                        h.Height = Scale(20);
+                    }
                 }
             }
         }
 
-        if (this.Controls.Count > 0 && this.Controls[0] is Panel inputPanel)
-        {
-            inputPanel.Padding = Scale(new Padding(0, 2, 0, 0));
-            if (inputPanel.Controls.Count > 1 && inputPanel.Controls[1] is Button sendBtn)
-            {
-                sendBtn.Width = Scale(60);
-            }
-        }
+        _sendButton.Width = Scale(60);
         SyncSendButtonHeight();
         if (_isExpanded)
             UpdateHistoryOverlayBounds();
@@ -113,9 +106,18 @@ public class LlmChatPanel : Panel
 
     private Panel _historyContainer;
     private RichTextBox _historyBox;
-    private Panel _dragHandle;
+
+    /// <summary>
+    /// Grab strip along the TOP edge of the expanded transcript. It is parented to the form
+    /// (next to the transcript) rather than to this panel, because this panel is only ever as
+    /// tall as the input bar - a handle inside it ended up as a 4px sliver wedged between the
+    /// transcript and the input box, which was the only - and very awkward - resize affordance.
+    /// </summary>
+    private Panel _resizeHandle;
     private Panel _inputPanel;
     private bool _isResizing;
+    private int _resizeStartCursorY;
+    private int _resizeStartTotalHeight;
     private int _lastHeight = 0;
     private Button _clearHistoryBtn;
     private bool _allowExpandOnFocus;
@@ -135,18 +137,18 @@ public class LlmChatPanel : Panel
         this.Padding = Padding.Empty; // Reset padding for custom layout
         this.Visible = AppSettings.Current.LlmEnabled;
 
-        // 1. Drag Handle (Top)
-        _dragHandle = new Panel
+        // 1. Resize handle for the expanded transcript (top edge, same parent as the transcript)
+        _resizeHandle = new Panel
         {
-            Dock = DockStyle.Top,
-            Height = Scale(4),
+            Height = Scale(8),
             Cursor = Cursors.SizeNS,
-            BackColor = Color.FromArgb(50, 50, 50)
+            BackColor = Color.FromArgb(58, 58, 58),
+            Visible = false
         };
-        _dragHandle.MouseDown += (s, e) => { _isResizing = true; };
-        _dragHandle.MouseMove += DragHandle_MouseMove;
-        _dragHandle.MouseUp += (s, e) => { _isResizing = false; };
-        this.Controls.Add(_dragHandle);
+        _resizeHandle.MouseDown += ResizeHandle_MouseDown;
+        _resizeHandle.MouseMove += ResizeHandle_MouseMove;
+        _resizeHandle.MouseUp += ResizeHandle_MouseUp;
+        new ToolTip().SetToolTip(_resizeHandle, Localization.T("ai_resize_hint"));
 
         // 2. History Panel (Fill, hidden while collapsed)
         _historyContainer = new Panel
@@ -199,15 +201,6 @@ public class LlmChatPanel : Panel
             AutoEllipsis = true
         };
 
-        _taggingToggle = CreateToggle(Localization.T("ai_tagging"), Localization.T("ai_tagging_desc"));
-        _searchToggle = CreateToggle(Localization.T("ai_search"), Localization.T("ai_search_desc"));
-
-        var s = AppSettings.Current;
-        _taggingToggle.Checked = s.LlmTaggingEnabled;
-        _searchToggle.Checked = s.LlmSearchEnabled;
-        _taggingToggle.CheckedChanged += (src, e) => { AppSettings.Current.LlmTaggingEnabled = _taggingToggle.Checked; AppSettings.Current.Save(); };
-        _searchToggle.CheckedChanged += (src, e) => { AppSettings.Current.LlmSearchEnabled = _searchToggle.Checked; AppSettings.Current.Save(); };
-
         // Clear Transcript Button
         _clearHistoryBtn = new Button
         {
@@ -226,8 +219,6 @@ public class LlmChatPanel : Panel
         new ToolTip().SetToolTip(_clearHistoryBtn, Localization.T("ai_clear_history"));
 
         headerPanel.Controls.Add(_statusLabel);
-        headerPanel.Controls.Add(_taggingToggle);
-        headerPanel.Controls.Add(_searchToggle);
         headerPanel.Controls.Add(_clearHistoryBtn);
 
         // Input Box & Send Button
@@ -295,20 +286,53 @@ public class LlmChatPanel : Panel
         _sendButton.Height = Math.Max(Scale(24), _inputBox.Height);
     }
 
-    private void DragHandle_MouseMove(object? sender, MouseEventArgs e)
+    private void ResizeHandle_MouseDown(object? sender, MouseEventArgs e)
     {
-        if (_isResizing && e.Button == MouseButtons.Left && this.Parent != null)
+        if (e.Button != MouseButtons.Left || this.Parent == null)
+            return;
+
+        _isResizing = true;
+        // Pressing the strip must not trip the focus-based auto-collapse mid-drag.
+        _autoCollapseBlockedUntilUtc = DateTime.UtcNow.AddMilliseconds(800);
+        _resizeStartCursorY = Cursor.Position.Y;
+        _resizeStartTotalHeight = _lastHeight > 0
+            ? _lastHeight
+            : (int)(this.Parent.Height * AppSettings.Current.LlmChatPanelHeightRatio);
+        _resizeHandle.Capture = true;
+    }
+
+    private void ResizeHandle_MouseMove(object? sender, MouseEventArgs e)
+    {
+        if (!_isResizing || this.Parent == null)
+            return;
+
+        // Dragging UP grows the transcript. Measured from the cursor's screen position at
+        // mouse-down, not from its position inside the handle - the old version used the
+        // in-handle Y (0..8px), so dragging the strip barely moved anything.
+        int delta = _resizeStartCursorY - Cursor.Position.Y;
+        ApplyExpandedTotalHeight(_resizeStartTotalHeight + delta);
+    }
+
+    private void ResizeHandle_MouseUp(object? sender, MouseEventArgs e)
+    {
+        if (!_isResizing)
+            return;
+
+        _isResizing = false;
+        _resizeHandle.Capture = false;
+
+        if (this.Parent != null && this.Parent.Height > 0 && _lastHeight > 0)
         {
-            // Mouse moves up -> larger expanded overlay.
-            int delta = -e.Y;
-            int minHeight = _inputPanel.Height + Scale(80);
-            int maxHeight = (int)(this.Parent.Height * 0.9);
-            int seed = _lastHeight > 0 ? _lastHeight : _inputPanel.Height;
-            int newHeight = Math.Clamp(seed + delta, minHeight, maxHeight);
-            _lastHeight = newHeight;
-            AppSettings.Current.LlmChatPanelHeightRatio = (double)newHeight / this.Parent.Height;
-            UpdateHistoryOverlayBounds();
+            AppSettings.Current.LlmChatPanelHeightRatio = Math.Clamp((double)_lastHeight / this.Parent.Height, 0.05, 0.95);
+            AppSettings.Current.Save();
         }
+    }
+
+    /// <summary>Sets the expanded height (input bar + transcript) and repaints the overlay.</summary>
+    private void ApplyExpandedTotalHeight(int totalHeight)
+    {
+        _lastHeight = totalHeight;
+        UpdateHistoryOverlayBounds();
     }
 
     private void OnInputFocus()
@@ -343,10 +367,10 @@ public class LlmChatPanel : Panel
         if (this.Parent == null) return;
 
         _isExpanded = true;
-        _dragHandle.Visible = true;
         _historyContainer.Visible = true;
         HookOverlayParent();
         EnsureHistoryOverlayParent();
+        _resizeHandle.Visible = true;
 
         int targetHeight = (int)(this.Parent.Height * AppSettings.Current.LlmChatPanelHeightRatio);
         targetHeight = Math.Max(targetHeight, _inputPanel.Height * 2);
@@ -358,8 +382,9 @@ public class LlmChatPanel : Panel
     private void CollapsePanel()
     {
         _isExpanded = false;
+        _isResizing = false;
         _historyContainer.Visible = false;
-        _dragHandle.Visible = false;
+        _resizeHandle.Visible = false;
         this.Height = _inputPanel.Height;
         _allowExpandOnFocus = false;
         ReturnHistoryContainerToSelf();
@@ -427,6 +452,7 @@ public class LlmChatPanel : Panel
             _historyContainer.Parent?.Controls.Remove(_historyContainer);
             _historyContainer.Dock = DockStyle.None;
             this.Parent.Controls.Add(_historyContainer);
+            this.Parent.Controls.Add(_resizeHandle);
         }
         catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
     }
@@ -438,6 +464,8 @@ public class LlmChatPanel : Panel
         try
         {
             _historyContainer.Parent?.Controls.Remove(_historyContainer);
+            if (_resizeHandle.Parent != null && _resizeHandle.Parent != this)
+                _resizeHandle.Parent.Controls.Remove(_resizeHandle);
             _historyContainer.Dock = DockStyle.Fill;
             this.Controls.Add(_historyContainer);
         }
@@ -473,29 +501,20 @@ public class LlmChatPanel : Panel
         _historyContainer.Bounds = new Rectangle(this.Left, y, this.Width, overlayHeight);
         _historyContainer.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
         _historyContainer.BringToFront();
-    }
 
-    private CheckBox CreateToggle(string text, string tooltip)
-    {
-        var cb = new CheckBox
+        // Grab strip sits on the transcript's top edge and spans its width. When the transcript
+        // reaches the top of the window the strip would fall off-screen, so the overlay gives up
+        // that many pixels instead and the strip stays reachable.
+        int handleY = y - _resizeHandle.Height;
+        if (handleY < 0)
         {
-            Text = text,
-            ForeColor = Color.DarkGray,
-            Font = new Font("Segoe UI", 8),
-            AutoSize = true,
-            Margin = Scale(new Padding(0, 0, 15, 0)),
-            Cursor = Cursors.Hand
-        };
+            _historyContainer.Height = Math.Max(Scale(20), _historyContainer.Height + handleY);
+            y += handleY;
+            handleY = 0;
+        }
 
-        var tt = new ToolTip();
-        tt.SetToolTip(cb, tooltip);
-
-        cb.CheckedChanged += (s, e) =>
-        {
-            cb.ForeColor = cb.Checked ? Color.LightGray : Color.DarkGray;
-        };
-
-        return cb;
+        _resizeHandle.Bounds = new Rectangle(this.Left, handleY, this.Width, _resizeHandle.Height);
+        _resizeHandle.BringToFront();
     }
 
     private bool HasAnyChatFocus()
@@ -510,10 +529,6 @@ public class LlmChatPanel : Panel
     {
         this.Visible = AppSettings.Current.LlmEnabled;
         _llmService.ApiUrl = AppSettings.Current.LlmApiUrl;
-
-        // Sync toggles
-        _taggingToggle.Checked = AppSettings.Current.LlmTaggingEnabled;
-        _searchToggle.Checked = AppSettings.Current.LlmSearchEnabled;
 
         if (!HasAnyChatFocus())
             CollapsePanel();
@@ -663,8 +678,6 @@ public class LlmChatPanel : Panel
         var ops = await _llmService.RunAgenticTaskAsync(
             loopHistory,
             currentDir!,
-            _taggingToggle.Checked,
-            _searchToggle.Checked,
             new LlmExecutor(currentDir!, GetOwnerHandle?.Invoke() ?? IntPtr.Zero),
             progress,
             selectedModel,

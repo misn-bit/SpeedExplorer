@@ -697,8 +697,6 @@ public class BatchProcessingForm : Form
                                 augmentedPrompt, 
                                 dir, 
                                 false, // fullContext off
-                                settings.LlmTaggingEnabled, 
-                                settings.LlmSearchEnabled, 
                                 settings.LlmThinkingEnabled,
                                 imagePaths,
                                 selectedModel,

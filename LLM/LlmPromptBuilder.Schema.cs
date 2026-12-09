@@ -5,9 +5,9 @@ namespace SpeedExplorer;
 
 public static partial class LlmPromptBuilder
 {
-    public static object GetJsonSchema(bool taggingEnabled, bool searchEnabled, bool hasFullContext, bool thinkingEnabled)
+    public static object GetJsonSchema(bool hasFullContext, bool thinkingEnabled)
     {
-        var commandSchemas = BuildWriteCommandSchemas(taggingEnabled);
+        var commandSchemas = BuildWriteCommandSchemas();
 
         return new
         {
@@ -63,7 +63,7 @@ public static partial class LlmPromptBuilder
         };
     }
 
-    private static List<object> BuildWriteCommandSchemas(bool taggingEnabled)
+    private static List<object> BuildWriteCommandSchemas()
     {
         var createFolderSchema = new
         {
@@ -119,23 +119,20 @@ public static partial class LlmPromptBuilder
 
         var commandSchemas = new List<object> { createFolderSchema, moveSchema, renameSchema, createFileSchema };
 
-        if (taggingEnabled)
+        commandSchemas.Add(new
         {
-            commandSchemas.Add(new
+            type = "object",
+            properties = new
             {
-                type = "object",
-                properties = new
-                {
-                    cmd = new { @const = "tag" },
-                    files = new { type = "array", items = new { type = "string" } },
-                    tags = new { type = "array", items = new { type = "string" } }
-                },
-                required = new[] { "cmd", "files", "tags" },
-                additionalProperties = false
-            });
-        }
+                cmd = new { @const = "tag" },
+                files = new { type = "array", items = new { type = "string" } },
+                tags = new { type = "array", items = new { type = "string" } }
+            },
+            required = new[] { "cmd", "files", "tags" },
+            additionalProperties = false
+        });
 
-        return commandSchemas.ToList();
+        return commandSchemas;
     }
 }
 

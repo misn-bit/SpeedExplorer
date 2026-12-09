@@ -21,6 +21,8 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
     private readonly Dropdown _llmModelComboBox, _llmOcrModelComboBox;
     private readonly TextField _llmVisionMaxMpBox;
     private readonly SliderField _llmAgentMaxLoopsSlider;
+    private readonly TextField _llmAgentContextTokensBox;
+    private readonly TextField _llmAgentMaxOutputTokensBox;
     private readonly FlatButton _fetchModelsBtn;
     private float _llmVisionMaxMp = 2f;
     private bool _loadingSettings;
@@ -68,6 +70,16 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         _llmAgentMaxLoopsSlider = group.AddSlider(
             Localization.T("agent_max_loops"), string.Empty, 1, 100, 1, 30, " steps", _ => { });
 
+        _llmAgentContextTokensBox = group.AddText(
+            Localization.T("agent_context_tokens"),
+            Localization.T("agent_context_tokens_description"),
+            string.Empty, "tokens, e.g. 32768");
+
+        _llmAgentMaxOutputTokensBox = group.AddText(
+            Localization.T("agent_max_output_tokens"),
+            Localization.T("agent_max_output_tokens_description"),
+            string.Empty, "tokens, 0 = server default");
+
         Controls.Add(group);
     }
 
@@ -90,6 +102,8 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             _llmVisionMaxMp = (float)Math.Clamp((double)Math.Max(settings.LlmVisionMaxPixels, 256 * 256) / 1_000_000.0, 0.25, 32.0);
             _llmVisionMaxMpBox.Value = _llmVisionMaxMp.ToString(CultureInfo.InvariantCulture);
             _llmAgentMaxLoopsSlider.Value = Math.Clamp(settings.LlmAgentMaxLoops, 1, 100);
+            _llmAgentContextTokensBox.Value = settings.LlmAgentContextTokens.ToString(CultureInfo.InvariantCulture);
+            _llmAgentMaxOutputTokensBox.Value = settings.LlmAgentMaxOutputTokens.ToString(CultureInfo.InvariantCulture);
             _llmDebugLogChk.Checked = settings.DebugLlmLogging;
         }
         finally
@@ -119,7 +133,18 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         // max tokens / temperature are intentionally not exposed here — they're controlled by the selected server.
         settings.LlmVisionMaxPixels = Math.Max(256 * 256, (int)Math.Round(_llmVisionMaxMp * 1_000_000.0));
         settings.LlmAgentMaxLoops = _llmAgentMaxLoopsSlider.Value;
+        // Both token fields fall back to their defaults when left blank or filled with garbage,
+        // so a typo can never hand the agent a zero/negative context window.
+        settings.LlmAgentContextTokens = ReadIntOrDefault(_llmAgentContextTokensBox.Value, 32768, 4096, 4_000_000);
+        settings.LlmAgentMaxOutputTokens = ReadIntOrDefault(_llmAgentMaxOutputTokensBox.Value, 2048, 0, 131072);
         settings.DebugLlmLogging = _llmDebugLogChk.Checked;
+    }
+
+    private static int ReadIntOrDefault(string? raw, int fallback, int min, int max)
+    {
+        if (!int.TryParse((raw ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+            return fallback;
+        return Math.Clamp(parsed, min, max);
     }
 
     private static string? OcrDropdownValueToSetting(string? value)
