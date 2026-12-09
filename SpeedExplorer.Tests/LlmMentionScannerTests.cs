@@ -23,6 +23,7 @@ public class LlmMentionScannerTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "reports", "q3.pdf"), "pdf");
         File.WriteAllText(Path.Combine(_root, "photo.jpg"), "jpg");
         File.WriteAllText(Path.Combine(_root, "archive (2024).zip"), "zip");
+        File.WriteAllText(Path.Combine(_root, "Makefile"), "all:");
     }
 
     public void Dispose()
@@ -144,6 +145,31 @@ public class LlmMentionScannerTests : IDisposable
 
         Assert.Equal(3, mentions.Count);
         Assert.All(mentions, m => Assert.Equal(absolute, m.Target));
+    }
+
+    [Fact]
+    public void A_name_without_an_extension_links_when_it_is_marked_as_a_path()
+    {
+        // Backticks and link targets are the model saying "this is a path", so they are not shape
+        // tested: Makefile and README would otherwise stay plain text however explicitly named.
+        Assert.Single(Find("See `Makefile` please"));
+        Assert.Single(Find("See [the build file](Makefile) please"));
+        Assert.Single(Find("See ./Makefile please"));
+    }
+
+    [Fact]
+    public void A_name_without_an_extension_stays_plain_text_when_it_is_bare_prose()
+    {
+        // The gate is about not underlining words, not about not knowing what the item is.
+        Assert.Empty(Find("Read the Makefile and the README"));
+        Assert.Single(Find("Read the `Makefile` and the README"));
+    }
+
+    [Fact]
+    public void Backticks_do_not_rescue_a_path_that_is_not_there()
+    {
+        // Existence is still the only real gate, so marking things up changes nothing here.
+        Assert.Empty(Find("Run `make build` with `-v`, then `TODO`."));
     }
 
     [Fact]

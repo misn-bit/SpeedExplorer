@@ -38,6 +38,10 @@ public readonly record struct LlmMention(int Start, int Length, string Target, L
 /// all. That is what keeps the transcript free of dead links. It also means the agent naming a
 /// file it just created gets a working link for free, and a stray "v1.0" or "3.14" stays plain
 /// text without anyone having to teach it about version numbers.
+///
+/// The shape test applies only to bare tokens. Text in backticks or in a markdown link is the model
+/// marking something as a path, so it is taken at its word and gated on existence alone - which is
+/// what lets extension-less names like `Makefile` and `README` become links.
 /// </remarks>
 public static class LlmMentionScanner
 {
@@ -76,7 +80,7 @@ public static class LlmMentionScanner
                 int closing = InlineCodeEnd(text, i);
                 if (closing > i)
                 {
-                    AddCandidate(mentions, text, i + 1, closing - (i + 1), baseDirectory, limit);
+                    AddCandidate(mentions, text, i + 1, closing - (i + 1), baseDirectory, limit, explicitMention: true);
                     i = closing + 1;
                     continue;
                 }
@@ -87,7 +91,7 @@ public static class LlmMentionScanner
 
             if (c == '[' && TryReadMarkdownLink(text, i, out int linkEnd, out int targetStart, out int targetLength))
             {
-                AddCandidate(mentions, text, targetStart, targetLength, baseDirectory, limit);
+                AddCandidate(mentions, text, targetStart, targetLength, baseDirectory, limit, explicitMention: true);
                 i = linkEnd;
                 continue;
             }
@@ -99,7 +103,7 @@ public static class LlmMentionScanner
                     end++;
 
                 if (TrimEdges(text, i, end, out int start, out int length))
-                    AddCandidate(mentions, text, start, length, baseDirectory, limit);
+                    AddCandidate(mentions, text, start, length, baseDirectory, limit, explicitMention: false);
 
                 i = end;
                 continue;
@@ -129,8 +133,14 @@ public static class LlmMentionScanner
         return false;
     }
 
+    /// <param name="explicitMention">
+    /// Whether the text came from backticks or a markdown link rather than bare prose. Those are the
+    /// model saying "this is a path", so they skip the shape test; a bare word still has to look like
+    /// one. Existence decides either way.
+    /// </param>
     private static void AddCandidate(
-        List<LlmMention> mentions, string text, int candidateStart, int candidateLength, string baseDirectory, int limit)
+        List<LlmMention> mentions, string text, int candidateStart, int candidateLength, string baseDirectory, int limit,
+        bool explicitMention)
     {
         if (candidateLength <= 0 || mentions.Count >= limit)
             return;
@@ -170,9 +180,10 @@ public static class LlmMentionScanner
             return;
         }
 
-        // Files are shape-tested, because a bare prose word that happens to be a file name is far
-        // more likely to be a word than a mention, and underlining it would look like a bug.
-        if (!LooksLikePath(raw))
+        // Bare words are shape-tested, because a word that happens to be a file name is far more
+        // likely to be a word than a mention, and underlining it would look like a bug. Backticks and
+        // link targets are not prose, so `Makefile` and `README` link while a bare Makefile does not.
+        if (!explicitMention && !LooksLikePath(raw))
             return;
 
         if (File.Exists(resolved))
