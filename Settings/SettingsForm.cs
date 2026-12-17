@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Reflection;
 using System.Diagnostics;
 using System.IO;
 using System.Windows.Forms;
@@ -586,6 +587,10 @@ public class SettingsForm : Form
     {
         _aboutSection.Font = new Font("Segoe UI", 10);
 
+        var version = new SettingsGroup();
+        version.AddRow(string.Format(Localization.T("about_version"), GetAppVersionString()), string.Empty, CloneHost());
+        _aboutSection.Controls.Add(version);
+
         _aboutSection.Controls.Add(PageLabel(Localization.T("about_title")));
 
         var antigravity = new SettingsGroup();
@@ -609,6 +614,20 @@ public class SettingsForm : Form
         var misc = new SettingsGroup();
         misc.AddButton(Localization.T("directed_by"), string.Empty, Localization.T("view_license"), ButtonKind.Secondary, ViewLicense);
         _aboutSection.Controls.Add(misc);
+    }
+
+    /// <summary>Display version from the assembly's informational version (set via &lt;Version&gt; in the csproj),
+    /// with any SourceLink "+commit" suffix stripped. Falls back to the product version.</summary>
+    private static string GetAppVersionString()
+    {
+        string? version = System.Reflection.Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version))
+            version = Application.ProductVersion;
+
+        version ??= "0.0.0";
+        int plus = version.IndexOf('+');
+        return plus >= 0 ? version[..plus] : version;
     }
 
     private static Label PageLabel(string text) => new()
