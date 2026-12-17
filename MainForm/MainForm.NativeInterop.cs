@@ -23,6 +23,16 @@ public partial class MainForm
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLongW(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+
     private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOSIZE = 0x0001;
@@ -184,6 +194,17 @@ public partial class MainForm
         {
             CreateParams cp = base.CreateParams;
             cp.Style |= WS_MINIMIZEBOX | WS_SYSMENU | WS_THICKFRAME;
+            if (_preloadOnly)
+            {
+                // Background pre-warm windows must never appear in the alt-tab
+                // switcher. Tool windows are excluded from alt-tab regardless of
+                // their visibility, which also covers WinForms edge cases where
+                // internal passes briefly re-show a hidden window. They also stay
+                // transparent and click-through: the pre-warm window is kept
+                // natively visible (at Opacity 0) so it can lay out and paint its
+                // final size invisibly, making the reveal nearly instant.
+                cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
+            }
             return cp;
         }
     }

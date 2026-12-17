@@ -83,8 +83,14 @@ public partial class MainForm
             _pasteItem = new ToolStripMenuItem(Localization.T("paste"), null, (s, e) => _owner.Paste());
             _deleteItem = new ToolStripMenuItem(Localization.T("delete"), null, (s, e) => _owner.DeleteSelected(permanent: false));
             _renameItem = new ToolStripMenuItem(Localization.T("rename"), null, (s, e) => _owner.StartRename());
-            _undoItem = new ToolStripMenuItem(Localization.T("undo"), null, (s, e) => _owner.Undo());
-            _redoItem = new ToolStripMenuItem(Localization.T("redo"), null, (s, e) => _owner.Redo());
+            _undoItem = new ToolStripMenuItem(Localization.T("undo"), null, (s, e) => _owner.Undo())
+            {
+                ToolTipText = Localization.T("undo")
+            };
+            _redoItem = new ToolStripMenuItem(Localization.T("redo"), null, (s, e) => _owner.Redo())
+            {
+                ToolTipText = Localization.T("redo")
+            };
 
             _pinItem = new ToolStripMenuItem(Localization.T("pin_sidebar"), null, (s, e) => _owner.TogglePinSelected());
             _editTagsItem = new ToolStripMenuItem(Localization.T("edit_tags"), null, (s, e) => _owner.EditTags());
@@ -161,6 +167,28 @@ public partial class MainForm
                 new ToolStripSeparator(),
                 _propertiesItem
             });
+        }
+
+        /// <summary>
+        /// Truncates <paramref name="text"/> with an ellipsis so it never exceeds
+        /// <paramref name="maxWidth"/> pixels, preventing long undo/redo descriptions
+        /// from stretching the context menu too wide.
+        /// </summary>
+        private static string TruncateForMenu(string text, Font font, int maxWidth)
+        {
+            if (string.IsNullOrEmpty(text))
+                return text;
+
+            if (TextRenderer.MeasureText(text, font).Width <= maxWidth)
+                return text;
+
+            for (int len = text.Length - 1; len > 0; len--)
+            {
+                string candidate = text.Substring(0, len).TrimEnd() + "\u2026";
+                if (TextRenderer.MeasureText(candidate, font).Width <= maxWidth)
+                    return candidate;
+            }
+            return "\u2026";
         }
 
         public void ApplyTheme()
@@ -261,9 +289,13 @@ public partial class MainForm
             // Undo/Redo descriptions
             var manager = UndoRedoManager.Instance;
             _undoItem.Enabled = manager.CanUndo;
-            _undoItem.Text = manager.GetUndoDescription();
+            string undoDesc = manager.GetUndoDescription();
+            _undoItem.Text = TruncateForMenu(undoDesc, _undoItem.Font, 200);
+            _undoItem.ToolTipText = undoDesc;
             _redoItem.Enabled = manager.CanRedo;
-            _redoItem.Text = manager.GetRedoDescription();
+            string redoDesc = manager.GetRedoDescription();
+            _redoItem.Text = TruncateForMenu(redoDesc, _redoItem.Font, 200);
+            _redoItem.ToolTipText = redoDesc;
 
             // Pin logic for selection or current path
             if (hasSelection && paths.Length == 1 && firstPath != null)

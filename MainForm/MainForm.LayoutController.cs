@@ -756,6 +756,13 @@ public partial class MainForm
 
         private void ApplyInitialWindowState()
         {
+            // Skip pre-warm (hidden) windows: applying a saved maximized state to a
+            // hidden form natively re-shows it in WinForms, which would leave a ghost
+            // window in the alt-tab switcher. The visible path re-applies the stored
+            // state in ShowMainWindow right after Show() anyway.
+            if (_owner.IsPreloadOnly)
+                return;
+
             _owner.ApplyStoredWindowStateForDisplay();
         }
 

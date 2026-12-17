@@ -69,6 +69,13 @@ public partial class MainForm
             form.StartPosition = FormStartPosition.Manual;
             void UpdateSettingsBounds(object? sender = null, EventArgs? e = null)
             {
+                // While minimized the owner's screen coordinates are meaningless,
+                // and feeding them to SettingsForm shrinks it to a tiny size from
+                // which it never grows back. Skip updates until it is restored
+                // (the restore fires SizeChanged again with valid bounds).
+                if (ownerWindow.WindowState == FormWindowState.Minimized)
+                    return;
+
                 if (!ownerWindow.IsDisposed && ownerWindow.IsHandleCreated && !form.IsDisposed)
                 {
                     Rectangle clientBounds = ownerWindow.RectangleToScreen(ownerWindow.ClientRectangle);

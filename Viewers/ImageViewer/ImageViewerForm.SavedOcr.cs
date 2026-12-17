@@ -140,6 +140,9 @@ public partial class ImageViewerForm
                 .LastOrDefault(f => !f.IsDisposed);
             if (existingMain != null)
             {
+                // Drop the background pre-warm tool/click-through styles if this
+                // is a pre-warm instance, so it returns to normal windowing.
+                existingMain.RevealPreloadedWindow();
                 if (existingMain.WindowState == FormWindowState.Minimized)
                     existingMain.WindowState = FormWindowState.Normal;
                 existingMain.Show();

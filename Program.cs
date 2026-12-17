@@ -650,8 +650,13 @@ static class Program
             {
                 var preloaded = new MainForm(preloadOnly: true);
                 _preloadedMainForm = preloaded;
+                // Apply the stored window state (maximized/fullscreen) while the
+                // form is still being prepared, then show it as a transparent,
+                // click-through tool window. It stays natively visible at Opacity 0
+                // so layout and first paints happen invisibly; RevealPreloadedWindow
+                // later strips the styles and flips opacity for an instant reveal.
+                preloaded.ApplyStoredWindowStateForDisplay();
                 preloaded.Show();
-                preloaded.Hide();
             }
             catch (Exception ex)
             {
@@ -697,8 +702,14 @@ static class Program
                 _preloadedMainForm = null;
                 preloaded.ShowInTaskbar = true;
                 preloaded.Opacity = 0;
-                ShowNext(preloaded);
+                // Apply the stored window state (maximized/fullscreen) BEFORE
+                // showing the window. Doing it after Show lets the window first
+                // appear at its small normal size and then visibly grow to the
+                // maximized state (DWM size animation + half-built frame flicker).
+                // Setting the state on the hidden, transparent pre-warm window is
+                // safe: it is a tool window with Opacity 0, so nothing is visible.
                 preloaded.ApplyStoredWindowStateForDisplay();
+                ShowNext(preloaded);
                 // A tray form can sit hidden while display scaling changes.
                 // Refresh after showing/positioning it so DPI-dependent
                 // ImageLists and layout use the active monitor's current DPI.
@@ -713,8 +724,10 @@ static class Program
         public void ShowNext(Form form)
         {
             // Find reference window for cascading offset
-            // We use LastOrDefault to get the most recently active window
-            var referenceForm = Application.OpenForms.Cast<Form>().LastOrDefault(f => f.Visible && f.WindowState == FormWindowState.Normal);
+            // We use LastOrDefault to get the most recently active window.
+            // Exclude the form itself: a visible pre-warm window must not use
+            // its own bounds as the cascade reference (it would shift +40px).
+            var referenceForm = Application.OpenForms.Cast<Form>().LastOrDefault(f => f != form && f.Visible && f.WindowState == FormWindowState.Normal);
             
             if (referenceForm != null)
             {

@@ -633,7 +633,17 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
 
     private void UpdateScale()
-        => _uiSettingsController.UpdateScale();
+    {
+        if (IsHandleCreated)
+        {
+            uint dpi = GetDpiForWindow(Handle);
+            if (dpi != 0)
+                _lastScaleApplyDpi = dpi;
+        }
+        _uiSettingsController.UpdateScale();
+    }
+
+    private uint _lastScaleApplyDpi;
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -674,7 +684,10 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
     private void RefreshMaximizedBoundsForCurrentDisplay(bool forceFullscreenReapply)
     {
-        if (WindowState != FormWindowState.Maximized || !IsHandleCreated)
+        // Never toggle WindowState on a hidden form (e.g. the background pre-warm
+        // window): setting WindowState on an invisible WinForms window natively
+        // re-shows it, leaving a ghost entry in the alt-tab switcher.
+        if (!Visible || WindowState != FormWindowState.Maximized || !IsHandleCreated)
             return;
 
         bool isFullscreen = MaximizedBounds == Rectangle.Empty;
@@ -881,13 +894,73 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
         _preloadOnly = false;
         ShowInTaskbar = true;
-        Opacity = 1;
+
+        // Drop the pre-warm tool/click-through styles so the window returns to
+        // normal alt-tab/taskbar/mouse participation now that it is user-visible.
+        if (IsHandleCreated)
+        {
+            int exStyle = GetWindowLongW(Handle, GWL_EXSTYLE);
+            int stripped = exStyle & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT);
+            if (stripped != 0)
+            {
+                SetWindowLongW(Handle, GWL_EXSTYLE, exStyle & ~stripped);
+                SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+        }
+
+        // The pre-warm window has already been laying out and painting its
+        // final size invisibly (transparent, click-through tool window at
+        // Opacity 0), and measurement shows nothing invalidates it at reveal
+        // time. So flip to opaque on the next message-loop turn - one frame -
+        // and the first visible frame is the fully settled window. The
+        // fallback timer bounds reveal latency if the queue stalls (for
+        // example, external-open navigation running synchronously).
+        _revealPending = true;
+        _revealStopwatch.Restart();
+        BeginInvoke((Action)(() => CompletePreloadReveal("next-turn")));
+        _revealFallbackTimer = new System.Windows.Forms.Timer { Interval = 150 };
+        _revealFallbackTimer.Tick += (s, e) => CompletePreloadReveal("fallback-timer");
+        _revealFallbackTimer.Start();
+    }
+
+    private bool _revealPending;
+    private System.Windows.Forms.Timer? _revealFallbackTimer;
+    private readonly System.Diagnostics.Stopwatch _revealStopwatch = new();
+
+    private void CompletePreloadReveal(string source)
+    {
+        if (!_revealPending)
+            return;
+
+        _revealPending = false;
+        if (_revealFallbackTimer != null)
+        {
+            _revealFallbackTimer.Stop();
+            _revealFallbackTimer.Dispose();
+            _revealFallbackTimer = null;
+        }
+        Debug.WriteLine($"PreloadReveal completed via {source} in {_revealStopwatch.ElapsedMilliseconds}ms");
+
+        if (!IsDisposed && !Disposing)
+            Opacity = 1;
     }
 
     internal void RefreshScaleForCurrentDpi()
     {
         if (IsDisposed || Disposing)
             return;
+
+        // Only re-scale when the active monitor's DPI actually changed since
+        // the last application (e.g. the window sat in the tray across a
+        // display switch). Re-running UpdateScale otherwise needlessly
+        // relayouts and invalidates the whole window right before it is shown.
+        if (IsHandleCreated)
+        {
+            uint dpi = GetDpiForWindow(Handle);
+            if (dpi != 0 && dpi == _lastScaleApplyDpi)
+                return;
+        }
 
         UpdateScale();
     }
