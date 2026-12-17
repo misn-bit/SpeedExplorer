@@ -135,6 +135,8 @@ public class SettingsForm : Form
         MinimumSize = new Size(720, 520);
 
         var s = AppSettings.Current;
+        // Initial size in logical (96 DPI) pixels; OnHandleCreated re-applies it
+        // scaled for the current display once DeviceDpi is available.
         Size = new Size(Math.Max(760, s.SettingsWidth), Math.Max(560, s.SettingsHeight));
         StartPosition = FormStartPosition.CenterParent;
 
@@ -160,21 +162,51 @@ public class SettingsForm : Form
         _saveTimer.Tick += (sender, e) => CommitSettings();
         FormClosing += (sender, e) => CommitSettings();
 
-        this.ResizeEnd += (sender, e) =>
-        {
-            AppSettings.Current.SettingsWidth = this.Width;
-            AppSettings.Current.SettingsHeight = this.Height;
-            AppSettings.Current.Save();
-        };
+        this.ResizeEnd += (sender, e) => SaveLogicalSettingsSize();
 
         Design.Theme.Changed += ApplyTheme;
     }
+
+    private bool _savedSizeApplied;
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         if (Design.Theme.Style == ThemeStyle.Rounded)
             Design.Native.RoundCorners(Handle);
+
+        // The saved size is stored in logical (96 DPI) pixels, but the constructor
+        // has no handle yet, so DeviceDpi is not available there. Apply the
+        // DPI-scaled size now: the launcher positions the form over the owner
+        // before Show(), so the pending bounds are already in place and
+        // DeviceDpi reflects the monitor the settings will open on.
+        if (!_savedSizeApplied)
+        {
+            _savedSizeApplied = true;
+            ApplySavedSettingsSize();
+        }
+    }
+
+    private void ApplySavedSettingsSize()
+    {
+        var s = AppSettings.Current;
+        int dpi = DeviceDpi;
+        if (dpi <= 0) dpi = 96;
+        float scale = dpi / 96f;
+        int width = Math.Max((int)Math.Round(760 * scale), (int)Math.Round(s.SettingsWidth * scale));
+        int height = Math.Max((int)Math.Round(560 * scale), (int)Math.Round(s.SettingsHeight * scale));
+        // OnResize re-centers the form within the owner at the new size.
+        Size = new Size(width, height);
+    }
+
+    /// <summary>Persists the current size as logical (96 DPI) pixels so it survives restarts on displays with different scaling.</summary>
+    private void SaveLogicalSettingsSize()
+    {
+        int dpi = DeviceDpi;
+        if (dpi <= 0) dpi = 96;
+        AppSettings.Current.SettingsWidth = (int)Math.Round(Width * 96.0 / dpi);
+        AppSettings.Current.SettingsHeight = (int)Math.Round(Height * 96.0 / dpi);
+        AppSettings.Current.Save();
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
@@ -317,9 +349,7 @@ public class SettingsForm : Form
         _manualResizeEdges = ResizeEdges.None;
         Cursor = Cursors.Default;
         Capture = false;
-        AppSettings.Current.SettingsWidth = Width;
-        AppSettings.Current.SettingsHeight = Height;
-        AppSettings.Current.Save();
+        SaveLogicalSettingsSize();
     }
 
     protected override void WndProc(ref Message m)

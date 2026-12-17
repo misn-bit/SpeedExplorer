@@ -31,6 +31,12 @@ public class BatchProcessingForm : Form
     private Label _statusLabel = null!;
     private TextBox _logBox = null!;
     private TableLayoutPanel? _mainLayout;
+    private GroupBox _promptLibrary = null!;
+    private Label _presetLabel = null!;
+    private Label _nameLabel = null!;
+    private GroupBox _modeGroup = null!;
+    private GroupBox _promptGroup = null!;
+    private GroupBox _logGroup = null!;
 
     private CancellationTokenSource? _cts;
     private bool _isProcessing = false;
@@ -53,34 +59,81 @@ public class BatchProcessingForm : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        SetDpiScaledRowHeights(DeviceDpi);
+        ApplyDpiScaling(DeviceDpi);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        SetDpiScaledRowHeights(e.DeviceDpiNew);
+        ApplyDpiScaling(e.DeviceDpiNew);
     }
 
-    private void SetDpiScaledRowHeights(int dpi)
+    /// <summary>
+    /// Sizes every fixed-pixel element from its 96-DPI design value for the current
+    /// DPI. The form uses AutoScaleMode.None because WinForms autoscaling is not
+    /// reliable for code-created forms under PerMonitorV2 (it left the table rows,
+    /// control widths and paddings at design size while point-based fonts grew).
+    /// Idempotent: always recomputes from design constants, safe on every DPI change.
+    /// </summary>
+    private void ApplyDpiScaling(int dpi)
     {
-        if (_mainLayout == null || _mainLayout.RowStyles.Count < 7)
+        if (IsDisposed || dpi <= 0)
             return;
 
-        int ScaleForDpi(int logicalPixels) => (int)Math.Round(logicalPixels * (dpi / 96.0));
-        _mainLayout.RowStyles[0].Height = ScaleForDpi(54);
-        _mainLayout.RowStyles[1].Height = ScaleForDpi(64);
-        _mainLayout.RowStyles[2].Height = ScaleForDpi(54);
-        _mainLayout.RowStyles[4].Height = ScaleForDpi(44);
-        _mainLayout.RowStyles[5].Height = ScaleForDpi(44);
-        _mainLayout.PerformLayout();
+        float s = dpi / 96f;
+        int Sc(int logicalPixels) => (int)Math.Round(logicalPixels * s);
+
+        ClientSize = new Size(Sc(840), Sc(720));
+        MinimumSize = new Size(Sc(760), Sc(620));
+
+        if (_mainLayout != null)
+        {
+            _mainLayout.Padding = new Padding(Sc(18));
+            if (_mainLayout.RowStyles.Count >= 7)
+            {
+                _mainLayout.RowStyles[0].Height = Sc(54);
+                _mainLayout.RowStyles[1].Height = Sc(64);
+                _mainLayout.RowStyles[2].Height = Sc(54);
+                _mainLayout.RowStyles[4].Height = Sc(44);
+                _mainLayout.RowStyles[5].Height = Sc(44);
+            }
+            _mainLayout.PerformLayout();
+        }
+
+        _promptLibrary.Padding = new Padding(Sc(8), Sc(4), Sc(8), Sc(4));
+        _modeGroup.Padding = new Padding(Sc(8), Sc(2), Sc(8), Sc(2));
+        _promptGroup.Padding = new Padding(Sc(10));
+        _logGroup.Padding = new Padding(Sc(8));
+
+        _presetLabel.Margin = new Padding(Sc(2), Sc(8), Sc(5), 0);
+        _nameLabel.Margin = new Padding(0, Sc(8), Sc(5), 0);
+        _promptSelector.Width = Sc(190);
+        _promptNameInput.Width = Sc(155);
+        _promptNameInput.Margin = new Padding(0, Sc(3), Sc(8), 0);
+        _rbGeneral.Margin = new Padding(Sc(4), Sc(5), Sc(18), 0);
+        _rbTagging.Margin = new Padding(Sc(4), Sc(5), Sc(8), 0);
+        _progressBar.Height = Sc(12);
+
+        void ApplyButton(Button button, int designWidth)
+        {
+            button.Width = Sc(designWidth);
+            button.Height = Sc(32);
+            button.Margin = new Padding(Sc(3), Sc(3), Sc(3), 0);
+        }
+
+        ApplyButton(_newPromptButton, 74);
+        ApplyButton(_savePromptButton, 96);
+        ApplyButton(_restoreDefaultsButton, 108);
+        ApplyButton(_closeButton, 88);
+        ApplyButton(_startButton, 138);
+        ApplyButton(_stopButton, 88);
     }
 
     private void InitializeComponent()
     {
         Text = Localization.T("batch_title");
-        AutoScaleDimensions = new SizeF(96F, 96F);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // Scaled explicitly in ApplyDpiScaling instead of via WinForms autoscaling.
+        AutoScaleMode = AutoScaleMode.None;
         ClientSize = new Size(840, 720);
         MinimumSize = new Size(760, 620);
         StartPosition = FormStartPosition.CenterParent;
@@ -132,7 +185,7 @@ public class BatchProcessingForm : Form
             TextAlign = ContentAlignment.MiddleLeft
         }, 0, 1);
 
-        var promptLibrary = new GroupBox
+        _promptLibrary = new GroupBox
         {
             Text = Localization.T("batch_prompt_library"),
             Dock = DockStyle.Fill,
@@ -149,7 +202,7 @@ public class BatchProcessingForm : Form
             Padding = Padding.Empty,
             Margin = Padding.Empty
         };
-        var presetLabel = new Label
+        _presetLabel = new Label
         {
             Text = Localization.T("batch_preset"),
             AutoSize = true,
@@ -166,7 +219,7 @@ public class BatchProcessingForm : Form
         };
         _promptSelector.SelectedIndexChanged += PromptSelector_SelectedIndexChanged;
 
-        var nameLabel = new Label
+        _nameLabel = new Label
         {
             Text = Localization.T("batch_prompt_name"),
             AutoSize = true,
@@ -191,16 +244,16 @@ public class BatchProcessingForm : Form
         _restoreDefaultsButton.ForeColor = Color.MistyRose;
         _restoreDefaultsButton.Click += RestoreDefaults_Click;
 
-        promptToolbar.Controls.Add(presetLabel);
+        promptToolbar.Controls.Add(_presetLabel);
         promptToolbar.Controls.Add(_promptSelector);
-        promptToolbar.Controls.Add(nameLabel);
+        promptToolbar.Controls.Add(_nameLabel);
         promptToolbar.Controls.Add(_promptNameInput);
         promptToolbar.Controls.Add(_newPromptButton);
         promptToolbar.Controls.Add(_savePromptButton);
         promptToolbar.Controls.Add(_restoreDefaultsButton);
-        promptLibrary.Controls.Add(promptToolbar);
+        _promptLibrary.Controls.Add(promptToolbar);
 
-        var modeGroup = new GroupBox
+        _modeGroup = new GroupBox
         {
             Text = Localization.T("batch_mode_label"),
             Dock = DockStyle.Fill,
@@ -234,9 +287,9 @@ public class BatchProcessingForm : Form
         _rbTagging.CheckedChanged += (_, _) => UpdatePromptButtons();
         modePanel.Controls.Add(_rbGeneral);
         modePanel.Controls.Add(_rbTagging);
-        modeGroup.Controls.Add(modePanel);
+        _modeGroup.Controls.Add(modePanel);
 
-        var promptGroup = new GroupBox
+        _promptGroup = new GroupBox
         {
             Text = Localization.T("batch_prompt_text"),
             Dock = DockStyle.Fill,
@@ -257,7 +310,7 @@ public class BatchProcessingForm : Form
             Font = new Font("Segoe UI", 10F)
         };
         _promptInput.TextChanged += (_, _) => UpdatePromptButtons();
-        promptGroup.Controls.Add(_promptInput);
+        _promptGroup.Controls.Add(_promptInput);
 
         var buttonPanel = new FlowLayoutPanel
         {
@@ -295,7 +348,7 @@ public class BatchProcessingForm : Form
         progressPanel.Controls.Add(_statusLabel);
         progressPanel.Controls.Add(_progressBar);
 
-        var logGroup = new GroupBox
+        _logGroup = new GroupBox
         {
             Text = Localization.T("batch_activity"),
             Dock = DockStyle.Fill,
@@ -314,15 +367,15 @@ public class BatchProcessingForm : Form
             BorderStyle = BorderStyle.None,
             Font = new Font("Consolas", 9)
         };
-        logGroup.Controls.Add(_logBox);
+        _logGroup.Controls.Add(_logBox);
 
         mainLayout.Controls.Add(headerPanel, 0, 0);
-        mainLayout.Controls.Add(promptLibrary, 0, 1);
-        mainLayout.Controls.Add(modeGroup, 0, 2);
-        mainLayout.Controls.Add(promptGroup, 0, 3);
+        mainLayout.Controls.Add(_promptLibrary, 0, 1);
+        mainLayout.Controls.Add(_modeGroup, 0, 2);
+        mainLayout.Controls.Add(_promptGroup, 0, 3);
         mainLayout.Controls.Add(buttonPanel, 0, 4);
         mainLayout.Controls.Add(progressPanel, 0, 5);
-        mainLayout.Controls.Add(logGroup, 0, 6);
+        mainLayout.Controls.Add(_logGroup, 0, 6);
         Controls.Add(mainLayout);
     }
 

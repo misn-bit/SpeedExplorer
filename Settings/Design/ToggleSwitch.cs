@@ -11,7 +11,7 @@ namespace SpeedExplorer.Design;
 /// Meant to sit on a card, so it paints the card color behind itself.
 /// Always keeps its rounded pill shape, even in the flat style.
 /// </summary>
-internal sealed class ToggleSwitch : Control
+internal sealed class ToggleSwitch : Control, IRowControl
 {
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 15 };
     private bool _checked;
@@ -31,6 +31,9 @@ internal sealed class ToggleSwitch : Control
     }
 
     protected override Size DefaultSize => new(44, 24);
+
+    /// <summary>Design size (44x24) scaled by DPI, like every other row control.</summary>
+    public Size GetRowSize(float scale, int availableWidth) => new((int)(44 * scale), (int)(24 * scale));
 
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

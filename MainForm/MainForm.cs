@@ -846,8 +846,10 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
         this.ResizeEnd += (s, e) => {
             if (this.WindowState == FormWindowState.Normal) {
-                AppSettings.Current.MainWindowWidth = this.Width;
-                AppSettings.Current.MainWindowHeight = this.Height;
+                // Stored in logical (96 DPI) pixels so the windowed size survives
+                // restarts on displays with different resolution/scaling.
+                AppSettings.Current.MainWindowWidth = Unscale(this.Width);
+                AppSettings.Current.MainWindowHeight = Unscale(this.Height);
                 AppSettings.Current.Save();
             }
         };
@@ -969,6 +971,8 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
     internal void ApplyStoredWindowStateForDisplay()
     {
+        ApplyStoredNormalSizeForDpi();
+
         if (AppSettings.Current.MainWindowFullscreen)
         {
             MaximizedBounds = Rectangle.Empty;
@@ -985,14 +989,38 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         }
     }
 
+    /// <summary>
+    /// The saved normal-state size is stored in logical (96 DPI) pixels. The
+    /// constructor applies it as-is because the DPI is not known yet; here (handle
+    /// created, form positioned for display) it is re-applied scaled for the
+    /// current monitor, so the windowed size does not depend on the resolution it
+    /// was saved at. Runs once per form instance: later calls must not clobber a
+    /// size the user chose (e.g. restoring from minimized).
+    /// </summary>
+    private bool _storedNormalSizeApplied;
+
+    private void ApplyStoredNormalSizeForDpi()
+    {
+        if (_storedNormalSizeApplied || !IsHandleCreated || IsDisposed || Disposing)
+            return;
+
+        var s = AppSettings.Current;
+        float scale = CurrentDpi / 96f;
+        _storedNormalSizeApplied = true;
+        Size = new Size(
+            Math.Max(Scale(400), (int)Math.Round(s.MainWindowWidth * scale)),
+            Math.Max(Scale(300), (int)Math.Round(s.MainWindowHeight * scale)));
+    }
+
     internal void SaveWindowStateForCurrentState()
     {
         // Keep the restored size current even if exit happens while minimized or maximized.
+        // Stored in logical (96 DPI) pixels so it scales across resolutions.
         Rectangle normalBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         if (normalBounds.Width > 0 && normalBounds.Height > 0)
         {
-            AppSettings.Current.MainWindowWidth = normalBounds.Width;
-            AppSettings.Current.MainWindowHeight = normalBounds.Height;
+            AppSettings.Current.MainWindowWidth = Unscale(normalBounds.Width);
+            AppSettings.Current.MainWindowHeight = Unscale(normalBounds.Height);
         }
 
         // Never persist a minimized state: keep the last normal/maximized state
