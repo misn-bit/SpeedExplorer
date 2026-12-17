@@ -332,6 +332,38 @@ public partial class MainForm
                 Margin = new Padding(0)
             };
 
+            // Opt-in "new version" hint: a real button (same look as the Tiles toggle) that
+            // opens the release page, plus a distinct accent-colored ✕ to dismiss it.
+            // Hidden by default; RefreshUpdateHint() shows them when an update is available.
+            _owner._updateLabel = new ToolStripButton
+            {
+                AutoSize = true,
+                Font = _statusBarDpiFont,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                CheckOnClick = false,
+                AutoToolTip = false,
+                Padding = _owner.Scale(new Padding(6, 1, 6, 1)),
+                Margin = _owner.Scale(new Padding(4, 0, 4, 0)),
+                ForeColor = _owner._themeController.CurrentPalette.Foreground,
+                Visible = false
+            };
+            _owner._updateLabel.Click += (s, e) => _owner.OpenLatestRelease();
+
+            _owner._updateDismissLabel = new ToolStripButton("✕")
+            {
+                AutoSize = true,
+                Font = _statusBarDpiFont,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                CheckOnClick = false,
+                AutoToolTip = false,
+                Padding = _owner.Scale(new Padding(2, 1, 2, 1)),
+                Margin = _owner.Scale(new Padding(0, 0, 4, 0)),
+                ForeColor = _owner._themeController.CurrentPalette.Accent,
+                ToolTipText = Localization.T("status_dismiss_update"),
+                Visible = false
+            };
+            _owner._updateDismissLabel.Click += (s, e) => _owner.DismissUpdateHint();
+
             _owner._viewToggleButton = new ToolStripButton()
             {
                 AutoSize = true,
@@ -349,6 +381,8 @@ public partial class MainForm
             status.Items.Add(_owner._statusLabel);
             status.Items.Add(_owner._selectionCountLabel);
             status.Items.Add(_owner._searchSpinnerLabel);
+            status.Items.Add(_owner._updateLabel);
+            status.Items.Add(_owner._updateDismissLabel);
             status.Items.Add(_owner._viewToggleButton);
 
             return status;
@@ -373,6 +407,16 @@ public partial class MainForm
             _owner._pathLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._statusLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
             _owner._selectionCountLabel.Margin = _owner.Scale(new Padding(0, 1, 0, 2));
+            if (_owner._updateLabel != null)
+            {
+                _owner._updateLabel.Padding = _owner.Scale(new Padding(6, 1, 6, 1));
+                _owner._updateLabel.Margin = _owner.Scale(new Padding(4, 0, 4, 0));
+            }
+            if (_owner._updateDismissLabel != null)
+            {
+                _owner._updateDismissLabel.Padding = _owner.Scale(new Padding(2, 1, 2, 1));
+                _owner._updateDismissLabel.Margin = _owner.Scale(new Padding(0, 0, 4, 0));
+            }
             _owner._searchSpinnerLabel.Width = _owner.Scale(20);
             _owner._viewToggleButton.Padding = _owner.Scale(new Padding(6, 1, 6, 1));
             _owner._viewToggleButton.Margin = _owner.Scale(new Padding(4, 0, 4, 0));
@@ -703,6 +747,7 @@ public partial class MainForm
             };
 
             _owner.Activated += (s, e) => _owner.RefreshFrame();
+            _owner.Activated += (s, e) => _owner.MaybeCheckForUpdates();
 
             _owner.Resize += (s, e) =>
             {
@@ -717,6 +762,7 @@ public partial class MainForm
                 // first show/layout pass. Restore the saved split after that pass so an
                 // early transient ratio cannot be carried into the visible layout.
                 _owner.QueueSidebarSplitRestore();
+                _owner.MaybeCheckForUpdates();
             };
 
             _owner.LocationChanged += (s, e) => _owner.ScheduleSidebarSplitRestoreForDisplayMove();

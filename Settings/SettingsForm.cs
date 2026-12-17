@@ -61,6 +61,9 @@ public class SettingsForm : Form
     private readonly WindowsIntegrationSettingsControl _windowsIntegrationSection = new();
     private readonly SettingsPage _hotkeysSection = new(Localization.T("hotkeys_tab"));
     private readonly SettingsPage _aboutSection = new(Localization.T("about_tab"));
+    private FlatButton? _updateCheckButton;
+    private Label? _updateResultLabel;
+    private FlatButton? _updateViewReleaseButton;
 
     private readonly NavList _nav = new();
     private readonly Panel _pages = new();
@@ -186,6 +189,23 @@ public class SettingsForm : Form
             _savedSizeApplied = true;
             ApplySavedSettingsSize();
         }
+        SizeUpdateButtons();
+    }
+
+    /// <summary>
+    /// FlatButton only sizes itself to its text through IRowControl (which SettingsGroup rows call).
+    /// The About update buttons live in a FlowLayoutPanel, so nothing sizes them and they stay at
+    /// DefaultSize (96x32), clipping the label. Apply the text-fit size here (and on DPI changes).
+    /// </summary>
+    private void SizeUpdateButtons()
+    {
+        if (_updateCheckButton is null || _updateViewReleaseButton is null)
+            return;
+        int dpi = DeviceDpi;
+        if (dpi <= 0) dpi = 96;
+        float scale = dpi / 96f;
+        _updateCheckButton.Size = _updateCheckButton.GetRowSize(scale);
+        _updateViewReleaseButton.Size = _updateViewReleaseButton.GetRowSize(scale);
     }
 
     private void ApplySavedSettingsSize()
@@ -215,6 +235,7 @@ public class SettingsForm : Form
         base.OnDpiChangedAfterParent(e);
         UpdateColumnWidths();
         KeepCenteredInOwner();
+        SizeUpdateButtons();
     }
 
     protected override void OnResize(EventArgs e)
@@ -587,8 +608,48 @@ public class SettingsForm : Form
     {
         _aboutSection.Font = new Font("Segoe UI", 10);
 
+        // Version row: the version text is the row title; the "Check for updates" button and
+        // the check result sit directly beneath it, in the same card (stacked host row).
         var version = new SettingsGroup();
-        version.AddRow(string.Format(Localization.T("about_version"), GetAppVersionString()), string.Empty, CloneHost());
+        var updateControls = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = Padding.Empty,
+            BackColor = Color.Transparent
+        };
+
+        _updateCheckButton = new FlatButton
+        {
+            Text = Localization.T("about_check_updates"),
+            Kind = ButtonKind.Secondary
+        };
+        _updateCheckButton.Click += (s, e) => OnManualUpdateCheckClick();
+
+        _updateResultLabel = new Label
+        {
+            AutoSize = true,
+            Visible = false,
+            Margin = new Padding(10, 7, 0, 0),
+            ForeColor = Design.Theme.Current.Text
+        };
+
+        _updateViewReleaseButton = new FlatButton
+        {
+            Text = Localization.T("about_view_release"),
+            Kind = ButtonKind.Primary,
+            Visible = false,
+            Margin = new Padding(8, 7, 0, 0)
+        };
+        _updateViewReleaseButton.Click += (s, e) => OpenLatestReleaseFromSettings();
+
+        updateControls.Controls.Add(_updateCheckButton);
+        updateControls.Controls.Add(_updateResultLabel);
+        updateControls.Controls.Add(_updateViewReleaseButton);
+
+        version.AddRow(string.Format(Localization.T("about_version"), GetAppVersionString()), string.Empty, updateControls, stacked: true);
         _aboutSection.Controls.Add(version);
 
         _aboutSection.Controls.Add(PageLabel(Localization.T("about_title")));
@@ -607,6 +668,7 @@ public class SettingsForm : Form
 
         var honorableMention = new SettingsGroup();
         honorableMention.AddRow(Localization.T("ran_locally"), string.Empty, CloneHost());
+        honorableMention.AddRow(Localization.T("about_qwen_pi"), string.Empty, CloneHost());
         honorableMention.Margin = new Padding(0, 0, 0, 16);
         _aboutSection.Controls.Add(PageLabel(Localization.T("honorable_mention")));
         _aboutSection.Controls.Add(honorableMention);
@@ -616,18 +678,70 @@ public class SettingsForm : Form
         _aboutSection.Controls.Add(misc);
     }
 
-    /// <summary>Display version from the assembly's informational version (set via &lt;Version&gt; in the csproj),
-    /// with any SourceLink "+commit" suffix stripped. Falls back to the product version.</summary>
-    private static string GetAppVersionString()
-    {
-        string? version = System.Reflection.Assembly.GetExecutingAssembly()
-            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (string.IsNullOrWhiteSpace(version))
-            version = Application.ProductVersion;
+    /// <summary>Display version (from the csproj &lt;Version&gt;), with any SourceLink "+commit" suffix stripped.</summary>
+    private static string GetAppVersionString() => UpdateChecker.GetCurrentVersion();
 
-        version ??= "0.0.0";
-        int plus = version.IndexOf('+');
-        return plus >= 0 ? version[..plus] : version;
+    private async void OnManualUpdateCheckClick()
+    {
+        if (_updateCheckButton is null || _updateResultLabel is null)
+            return;
+
+        _updateCheckButton.Enabled = false;
+        _updateResultLabel.Visible = true;
+        _updateResultLabel.Text = Localization.T("about_checking");
+        if (_updateViewReleaseButton is not null)
+            _updateViewReleaseButton.Visible = false;
+
+        try
+        {
+            UpdateChecker.Result result = await UpdateChecker.CheckAsync();
+            if (IsDisposed)
+                return;
+
+            AppSettings s = AppSettings.Current;
+            s.LastUpdateCheckUtc = DateTime.UtcNow;
+            if (result.Success)
+            {
+                s.LatestReleaseTag = result.LatestTag ?? string.Empty;
+                s.LatestReleaseUrl = result.LatestUrl ?? string.Empty;
+            }
+            try { s.Save(); } catch (Exception ex) { Debug.WriteLine(ex); }
+
+            if (result.Success && result.UpdateAvailable)
+            {
+                _updateResultLabel.Text = string.Format(Localization.T("about_update_available"), result.LatestTag);
+                if (_updateViewReleaseButton is not null)
+                    _updateViewReleaseButton.Visible = true;
+            }
+            else if (result.Success)
+            {
+                _updateResultLabel.Text = string.Format(Localization.T("about_uptodate"), UpdateChecker.GetCurrentVersion());
+            }
+            else
+            {
+                _updateResultLabel.Text = Localization.T("about_check_failed");
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            if (!IsDisposed && _updateResultLabel is not null)
+                _updateResultLabel.Text = Localization.T("about_check_failed");
+        }
+        finally
+        {
+            if (!IsDisposed && _updateCheckButton is not null)
+                _updateCheckButton.Enabled = true;
+        }
+    }
+
+    private void OpenLatestReleaseFromSettings()
+    {
+        string url = AppSettings.Current.LatestReleaseUrl;
+        if (string.IsNullOrWhiteSpace(url))
+            return;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     private static Label PageLabel(string text) => new()

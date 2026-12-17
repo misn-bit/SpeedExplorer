@@ -112,6 +112,13 @@ public class AppSettings
     public double SidebarSplitRatio { get; set; } = 0.0;
     public bool SidebarSplitAtMinimum { get; set; } = false;
     public System.Collections.Generic.Dictionary<string, SidebarSplitProfile> SidebarSplitProfiles { get; set; } = new();
+
+    // Updates (notify-only; opt-in)
+    public bool UpdateNotificationsEnabled { get; set; } = false;
+    public DateTime LastUpdateCheckUtc { get; set; } = DateTime.MinValue;
+    public string DismissedUpdateTag { get; set; } = "";
+    public string LatestReleaseTag { get; set; } = "";
+    public string LatestReleaseUrl { get; set; } = "";
     public int EditTagsWidth { get; set; } = 400;
     public int EditTagsHeight { get; set; } = 310;
     public bool EditTagsMaximized { get; set; } = false;

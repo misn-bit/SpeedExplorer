@@ -14,6 +14,7 @@ internal sealed class GeneralSettingsControl : SettingsPage
     private Dropdown _languageDrop = null!;
 
     private ToggleSwitch _runAtStartupChk = null!, _runInBackgroundChk = null!, _showTrayIconChk = null!;
+    private ToggleSwitch _updateNotificationsChk = null!;
     private ToggleSwitch _debugNavLogChk = null!, _debugNavGcChk = null!, _debugNavUiQueueChk = null!;
     private ToggleSwitch _debugNavPostBindChk = null!, _debugCrashLogChk = null!, _debugShellLogChk = null!;
 
@@ -33,6 +34,7 @@ internal sealed class GeneralSettingsControl : SettingsPage
         _runAtStartupChk = startup.AddToggle(Localization.T("run_startup"), string.Empty, false, _ => { });
         _runInBackgroundChk = startup.AddToggle(Localization.T("run_in_background"), string.Empty, false, _ => { });
         _showTrayIconChk = startup.AddToggle(Localization.T("show_tray_icon"), string.Empty, false, _ => { });
+        _updateNotificationsChk = startup.AddToggle(Localization.T("update_notifications"), string.Empty, false, _ => { });
         AddGroup(Localization.T("startup_bg"), startup);
 
         // Debug
@@ -63,6 +65,7 @@ internal sealed class GeneralSettingsControl : SettingsPage
         _runAtStartupChk.Checked = s.RunAtStartup;
         _runInBackgroundChk.Checked = s.RunInBackground;
         _showTrayIconChk.Checked = s.ShowTrayIcon;
+        _updateNotificationsChk.Checked = s.UpdateNotificationsEnabled;
         _debugNavLogChk.Checked = s.DebugNavigationLogging;
         _debugNavGcChk.Checked = s.DebugNavigationGcStats;
         _debugNavUiQueueChk.Checked = s.DebugNavigationUiQueue;
@@ -78,6 +81,7 @@ internal sealed class GeneralSettingsControl : SettingsPage
         s.RunAtStartup = _runAtStartupChk.Checked;
         s.RunInBackground = _runInBackgroundChk.Checked;
         s.ShowTrayIcon = _showTrayIconChk.Checked;
+        s.UpdateNotificationsEnabled = _updateNotificationsChk.Checked;
         s.DebugNavigationLogging = _debugNavLogChk.Checked;
         s.DebugNavigationGcStats = _debugNavGcChk.Checked;
         s.DebugNavigationUiQueue = _debugNavUiQueueChk.Checked;
