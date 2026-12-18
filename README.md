@@ -1,44 +1,91 @@
 # SpeedExplorer
 
-[![Image](https://github.com/misn-bit/SpeedExplorer/blob/main/Icons/SpeedExplorer_UI_small.jpg)](https://github.com/misn-bit/SpeedExplorer/blob/main/Icons/SpeedExplorer_UI_small.jpg)
+![SpeedExplorer](Icons/SpeedExplorer_UI_0.3.0.png)
 
+A file manager for Windows, written in C# on .NET / WinForms.
 
+SpeedExplorer is a vibe-coding project: essentially all of it was written by AI
+agents under my guidance.
 
+## Features
 
-**SpeedExplorer** is a purely vibe-coded Windows file manager replacement. As in, it’s fully written by AI agents under my guidance.
+- **Fast navigation and sorting.** Very large folders load and sort instantly.
+- **File tags and search.** Tag files, search by tag, plus ordinary filename search.
+- **The usual basics**, remappable hotkeys, and a fair amount of customization:
+  fonts and sizes for the file list and sidebar, item spacing, icon sizes,
+  turning thumbnails/icons off, or swapping Windows icons for simple emoji.
+- **Customizable context menu.** The app has its own context menu, and you can
+  switch to the Windows one instead, or add an entry that opens the Windows menu
+  from inside the app's. You can also add your own entries (Settings → Context
+  Menu); for example, i personally added an option that converts most image types to 
+  JPG 97% in one click via ImageMagick.
+- **Built-in image viewer.** Shows images in the app's sorted order, with OCR
+  and translation using locally run ai models that overlay text boxes on the 
+  image and save the text to a file. OCR is a bit of a hit-or-miss.
+- **Batch AI processing.** Select files and let a local model process them.
+  Undercooked; I haven't given it much attention.
+- **AI tagging**, currently for images only (I plan to extend it to other types).
+- **An agent** that can do most everyday file operations — read, move, create
+  files and folders, tag, search — but deliberately cannot delete or overwrite.
+  It's a bit of an odd fit (a small harness living inside a file explorer) and
+  more of a curiosity.
 
-It's a file manager with a built-in image viewer that has OCR+Translation capabilities using a local AI server. LM Studio and llama.cpp are supported.
-The image viewer can show OCR'd text and translation right on top of the image, and it saves the OCR'd text and the translation in a separate text file.
+## AI features
 
-Choose the provider in Settings → AI Assistant (LLM). For llama.cpp, start `llama serve` separately with the GGUF model and optional `--mmproj`, then set the API URL to `http://localhost:8080/v1/chat/completions` (the default when switching from LM Studio). Use **Fetch Models** to select the model alias reported by the running server. SpeedExplorer connects to the server; llama.cpp loads the model files.
+The agent, the image viewer's OCR and translation, batch processing, and AI tagging use a
+local model. Set the provider in Settings → AI Assistant (LLM). LM Studio and
+llama.cpp are supported. For llama.cpp, start `llama serve` separately with your
+GGUF model (and optional `--mmproj`), then set the API URL to
+`http://localhost:8080/v1/chat/completions`. Use **Fetch Models** to pick the
+model alias the running server reports.
 
+For decent OCR, use a larger model (e.g. a Gemma-class 27–31B or better) if you
+can. Disabling thinking/reasoning avoids the model spending
+thousands of tokens reasoning about the OCR. 
+I personally recommend `gemma4-31b-qat` for both decent OCR and translation, 
+if you can run it.
+Otherwise, you can use a small dedicated OCR model for the OCR step 
+specifically, like GLM-OCR, for example.
 
-For good quality OCR, i recommend using Gemma-4-31B or better. 
+## Some history about the app's existence
 
+Development started around 10–12 December 2025 as an experiment in agentic
+coding, just as that kind of tooling became usable in practice. The practical
+motivation was that the built-in File Explorer was slow in some situations —
+most obviously very large folders, which could take a long time to load and
+sort — so building a replacement was a useful excuse to try the new tools.
 
-It's best to disable the "Enable Thinking" toggle in the server inference tab in LM Studio, unless you prefer the model to potentially think about the OCR for thousands of tokens.
+The first goal was a plain, faster explorer: sort large folders instantly, and
+open images in the app's sort order (the Windows image viewer didn't always
+follow the order Explorer had sorted them in). That's why there's a built-in
+image viewer. From there it grew into something I actually use as a full
+replacement, because having to switch apps for one specific job is a no-go for
+me.
+
+It stayed a private experiment for a while. At some point I'd done enough work
+that letting it sit on my drive seemed like a waste, so I made the repository
+public and kept working on it.
+
+I had no paid subscriptions at any point. It began on the free tier of Antigravity,
+then moved to the Codex free tier after I lost Antigravity access, and more
+recently to a local model — qwen4-35b-a3b, run through the Pi coding harness —
+on mid-range hardware, once local coding became practical enough to be usable.
+The recent development is done with that local model.
 
 ## Development
 
-Build the application with:
-
 ```powershell
 dotnet build --no-restore
-```
-
-Run the automated tests with:
-
-```powershell
 dotnet test SpeedExplorer.Tests\SpeedExplorer.Tests.csproj --no-restore
 ```
-
 
 ## Disclaimer & Safety
 
 **This software is provided "AS IS", without warranty of any kind.**
 
-This project is an experiment in AI-assisted development. The source code was generated by AI models and **has not been manually audited line-by-line** by a human developer.
+This project is an experiment in AI-assisted development. The source was
+generated by AI models and has not been manually audited line-by-line.
 
-*   While the application has been tested for stability and safety, unintended behaviors may occur.
-*   Always backup critical data before using experimental file management tools.
-*   The author is not liable for any data loss or damages arising from the use of this software.
+- Unintended behaviors may occur.
+- Back up important data before using experimental file tools.
+- The author is not liable for data loss or damages arising from its use.
