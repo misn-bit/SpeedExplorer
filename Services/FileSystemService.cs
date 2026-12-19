@@ -295,157 +295,84 @@ public class FileSystemService
         }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    public static async Task<List<FileItem>> SearchFilesRecursiveAsync(
-        string rootPath, 
-        string query, 
+    public static Task<List<FileItem>> SearchFilesRecursiveAsync(
+        string rootPath,
+        string query,
         IProgress<(int found, int searched)>? progress = null,
         Action<List<FileItem>>? onResultsFound = null,
         CancellationToken ct = default)
     {
-        return await Task.Run(() =>
+        return Task.Run(() =>
         {
             var results = new List<FileItem>();
-            var lowerQuery = query.ToLowerInvariant();
+            var pending = new Stack<string>();
+            var batch = new List<FileItem>(50);
             int searched = 0;
+            pending.Push(rootPath);
 
-            void SearchDirectory(string path)
+            void Visit(string path, bool isDirectory)
             {
+                ct.ThrowIfCancellationRequested();
+                searched++;
                 try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    
-                    var dirInfo = new DirectoryInfo(path);
-                    var currentBatch = new List<FileItem>();
-
-                    // Search files in this directory
-                    foreach (var file in dirInfo.EnumerateFiles())
+                    FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
+                    bool match = info.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        TagManager.Instance.GetTags(info.FullName).Any(t => t.Contains(query, StringComparison.OrdinalIgnoreCase));
+                    if (match)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        searched++;
-                        
-                        try
+                        var item = new FileItem
                         {
-                            // Check name OR tags
-                            bool nameMatch = file.Name.ToLowerInvariant().Contains(lowerQuery);
-                            bool tagMatch = false;
-                            
-                            // Check tags
-                            if (!nameMatch)
-                            {
-                                var tags = TagManager.Instance.GetTags(file.FullName);
-                                if (tags.Any(t => t.ToLowerInvariant().Contains(lowerQuery)))
-                                {
-                                    tagMatch = true;
-                                }
-                            }
-
-                            if (nameMatch || tagMatch)
-                            {
-                                var item = new FileItem
-                                {
-                                    FullPath = file.FullName,
-                                    Name = file.Name,
-                                    IsDirectory = false,
-                                    Size = file.Length,
-                                    DateModified = file.LastWriteTime,
-                                    DateCreated = file.CreationTime,
-                                    Extension = file.Extension
-                                };
-                                results.Add(item);
-                                currentBatch.Add(item);
-                                
-                                // Batch results for efficiency
-                                if (currentBatch.Count >= 50)
-                                {
-                                    onResultsFound?.Invoke(new List<FileItem>(currentBatch));
-                                    currentBatch.Clear();
-                                }
-
-                                // Report progress every 100 files or on each match
-                                if (results.Count % 10 == 0)
-                                    progress?.Report((results.Count, searched));
-                            }
-
-                            if (searched % 100 == 0)
-                                progress?.Report((results.Count, searched));
-                        }
-                        catch { /* Skip inaccessible */ }
+                            FullPath = info.FullName,
+                            Name = info.Name,
+                            IsDirectory = isDirectory,
+                            Size = info is FileInfo file ? file.Length : 0,
+                            DateModified = info.LastWriteTime,
+                            DateCreated = info.CreationTime,
+                            Extension = isDirectory ? "" : info.Extension
+                        };
+                        results.Add(item);
+                        batch.Add(item);
                     }
-
-                    // Flush batch after files in this dir
-                    if (currentBatch.Count > 0)
-                    {
-                        onResultsFound?.Invoke(new List<FileItem>(currentBatch));
-                        currentBatch.Clear();
-                    }
-
-                    // Search subdirectories
-                    foreach (var dir in dirInfo.EnumerateDirectories())
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        searched++;
-                        
-                        try
-                        {
-                            // Check if directory name matches OR tags
-                            bool nameMatch = dir.Name.ToLowerInvariant().Contains(lowerQuery);
-                            bool tagMatch = false;
-                            
-                            if (!nameMatch)
-                            {
-                                var tags = TagManager.Instance.GetTags(dir.FullName);
-                                if (tags.Any(t => t.ToLowerInvariant().Contains(lowerQuery)))
-                                {
-                                    tagMatch = true;
-                                }
-                            }
-
-                            if (nameMatch || tagMatch)
-                            {
-                                var item = new FileItem
-                                {
-                                    FullPath = dir.FullName,
-                                    Name = dir.Name,
-                                    IsDirectory = true,
-                                    DateModified = dir.LastWriteTime,
-                                    DateCreated = dir.CreationTime,
-                                    Extension = ""
-                                };
-                                results.Add(item);
-                                currentBatch.Add(item);
-                                
-                                // Batch results
-                                if (currentBatch.Count >= 50)
-                                {
-                                    onResultsFound?.Invoke(new List<FileItem>(currentBatch));
-                                    currentBatch.Clear();
-                                }
-                            }
-                            
-                            // Recurse into subdirectory
-                            SearchDirectory(dir.FullName);
-
-                            if (searched % 100 == 0)
-                                progress?.Report((results.Count, searched));
-                        }
-                        catch { /* Skip inaccessible */ }
-                    }
-
-                    // Final flush for this dir
-                    if (currentBatch.Count > 0)
-                    {
-                        onResultsFound?.Invoke(new List<FileItem>(currentBatch));
-                        currentBatch.Clear();
-                    }
+                    // Include matching links in results without following them.
+                    if (isDirectory && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                        pending.Push(info.FullName);
                 }
-                catch (UnauthorizedAccessException) { /* Skip */ }
-                catch (OperationCanceledException) { throw; }
-                catch { /* Skip other errors */ }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+
+                if (batch.Count >= 50)
+                {
+                    onResultsFound?.Invoke(new List<FileItem>(batch));
+                    batch.Clear();
+                }
+                if (searched % 100 == 0)
+                    progress?.Report((results.Count, searched));
             }
 
-            SearchDirectory(rootPath);
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                string path = pending.Pop();
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(path))
+                        Visit(file, false);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                try
+                {
+                    foreach (string directory in Directory.EnumerateDirectories(path))
+                        Visit(directory, true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            ct.ThrowIfCancellationRequested();
+            if (batch.Count > 0)
+                onResultsFound?.Invoke(batch);
             progress?.Report((results.Count, searched));
-            
             return results;
         }, ct);
     }
@@ -692,28 +619,70 @@ public class FileSystemService
         return ExecuteCopyOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation).ResultingPaths;
     }
 
-    private static ShellOperationResult ExecuteCopyOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation)
+    private static ShellOperationResult ExecuteCopyOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation, bool onlyNewPaths = false)
     {
+        // Shell file operations do not report skipped/overwritten items per file.
+        // Remember the destination contents before starting so undo can only
+        // remove paths that were absent before the copy.
+        HashSet<string>? existing = null;
+        try
+        {
+            existing = new HashSet<string>(
+                Directory.EnumerateFileSystemEntries(destinationFolder).Select(Path.GetFullPath),
+                StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // If the destination cannot be inspected, do not record an undo.
+        }
+
         var result = ExecuteShellOp(FO_COPY, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
         var actualPaths = result.ResultingPaths;
-        
-        if (recordOperation && sourcePaths.Length > 0 && actualPaths.Count == sourcePaths.Length)
+        var created = result.Succeeded && existing != null
+            ? FindNewCopyPaths(sourcePaths, actualPaths, existing)
+            : new List<(string Source, string Destination)>();
+
+        if (recordOperation && created.Count > 0)
         {
-            var operation = new CopyOperation(sourcePaths, destinationFolder, actualPaths, ownerHandle, renameOnCollision);
-            UndoRedoManager.Instance.RecordOperation(operation);
+            var operations = created.Select(p => (FileOperation)new CopyOperation(
+                new[] { p.Source }, destinationFolder, new[] { p.Destination }, ownerHandle, renameOnCollision)).ToList();
+            UndoRedoManager.Instance.RecordOperation(operations.Count == 1
+                ? operations[0] : new BatchOperation(operations, "Copy items"));
         }
 
-        // Handle Tags Copy
-        if (actualPaths.Count == sourcePaths.Length)
-        {
-            for (int i = 0; i < sourcePaths.Length; i++)
-            {
-                TagManager.Instance.CopyTags(sourcePaths[i], actualPaths[i]);
-            }
-        }
+        foreach (var (source, destination) in created)
+            TagManager.Instance.CopyTags(source, destination);
 
-        return result;
+        return onlyNewPaths
+            ? result with { ResultingPaths = created.Select(p => p.Destination).ToList() }
+            : result;
     }
+
+    internal static List<(string Source, string Destination)> FindNewCopyPaths(
+        IReadOnlyList<string> sources, IReadOnlyList<string> destinations, HashSet<string> existing)
+    {
+        var created = new List<(string, string)>();
+        if (sources.Count != destinations.Count)
+            return created;
+
+        var uniqueDestinations = destinations.Select(Path.GetFullPath)
+            .GroupBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sources.Count; i++)
+        {
+            string destination = Path.GetFullPath(destinations[i]);
+            if (uniqueDestinations.Contains(destination) && !existing.Contains(destination) &&
+                (File.Exists(destination) || Directory.Exists(destination)))
+                created.Add((sources[i], destinations[i]));
+        }
+        return created;
+    }
+
+    internal static List<string> ShellCopyNewItems(string[] sources, string destinationFolder, IntPtr ownerHandle)
+        => ExecuteCopyOperation(sources, destinationFolder, ownerHandle, renameOnCollision: true,
+            recordOperation: false, onlyNewPaths: true).ResultingPaths;
 
     public static List<string> ShellMove(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision = false, bool recordOperation = true)
     {
@@ -725,19 +694,24 @@ public class FileSystemService
         var result = ExecuteShellOp(FO_MOVE, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
         var actualPaths = result.ResultingPaths;
         
-        if (recordOperation && sourcePaths.Length > 0 && actualPaths.Count == sourcePaths.Length)
+        if (result.Succeeded && actualPaths.Count == sourcePaths.Length)
         {
-            var operation = new MoveOperation(sourcePaths, destinationFolder, actualPaths, ownerHandle);
-            UndoRedoManager.Instance.RecordOperation(operation);
-        }
-
-        // Handle Tags Move
-        if (actualPaths.Count == sourcePaths.Length)
-        {
+            var operations = new List<FileOperation>();
             for (int i = 0; i < sourcePaths.Length; i++)
             {
-                TagManager.Instance.HandleRename(sourcePaths[i], actualPaths[i]);
+                // A skipped item can still appear in the shell's inferred path list.
+                if (File.Exists(sourcePaths[i]) || Directory.Exists(sourcePaths[i]) ||
+                    (!File.Exists(actualPaths[i]) && !Directory.Exists(actualPaths[i])))
+                    continue;
+
+                try { TagManager.Instance.HandleRename(sourcePaths[i], actualPaths[i]); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                operations.Add(new MoveOperation(new[] { sourcePaths[i] }, destinationFolder,
+                    new[] { actualPaths[i] }, ownerHandle));
             }
+            if (recordOperation && operations.Count > 0)
+                UndoRedoManager.Instance.RecordOperation(operations.Count == 1
+                    ? operations[0] : new BatchOperation(operations, "Move items"));
         }
 
         return result;

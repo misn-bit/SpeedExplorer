@@ -82,33 +82,66 @@ public class MoveOperation : FileOperation
         return $"Move {SourcePaths.Count} items";
     }
 
+    private int _appliedCount = -1;
+    private string? _pendingPath;
+
     public override void Redo()
     {
-        // Move from source to destination
-        // Note: Redo might be bit tricky if original collision scenarios re-occur
-        // For simplicity, we try to move back to the specific paths we knew
-        var actualPaths = FileSystemService.ShellMove(SourcePaths.ToArray(), DestinationFolder, _ownerHandle, recordOperation: false);
-        if (actualPaths.Count != SourcePaths.Count)
-            throw new IOException("The move could not be redone completely.");
-
-        DestinationPaths = actualPaths;
+        if (_appliedCount < 0) _appliedCount = SourcePaths.Count;
+        while (_appliedCount < SourcePaths.Count)
+        {
+            MoveToPath(SourcePaths[_appliedCount], DestinationPaths[_appliedCount]);
+            _appliedCount++;
+        }
     }
 
     public override void Undo()
     {
-        // Move back from destination to source folders
-        // We use the actual recorded destination paths (which might be renamed versions)
-        var grouped = SourcePaths.Zip(DestinationPaths, (src, dst) => new { Source = src, Dest = dst })
-            .GroupBy(x => Path.GetDirectoryName(x.Source) ?? "");
-
-        foreach (var group in grouped)
+        if (_appliedCount < 0) _appliedCount = SourcePaths.Count;
+        while (_appliedCount > 0)
         {
-            string sourceDir = group.Key;
-            var destPaths = group.Select(x => x.Dest).ToArray();
-            var restoredPaths = FileSystemService.ShellMove(destPaths, sourceDir, _ownerHandle, recordOperation: false);
-            if (restoredPaths.Count != destPaths.Length)
-                throw new IOException("The move could not be undone completely.");
+            int index = _appliedCount - 1;
+            MoveToPath(DestinationPaths[index], SourcePaths[index]);
+            _appliedCount--;
         }
+    }
+
+    private void MoveToPath(string from, string target)
+    {
+        // Remember an intermediate move if a subsequent rename fails. A retry
+        // resumes at the actual location instead of moving the same item twice.
+        string current = _pendingPath ?? from;
+        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+        {
+            _pendingPath = null;
+            return;
+        }
+        if (File.Exists(target) || Directory.Exists(target))
+            throw new IOException("The move destination is already occupied.");
+
+        string targetDirectory = Path.GetDirectoryName(target) ?? throw new IOException("Invalid move destination.");
+        string currentDirectory = Path.GetDirectoryName(current) ?? throw new IOException("Invalid move source.");
+        if (!string.Equals(currentDirectory, targetDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            string intermediate = Path.Combine(targetDirectory, Path.GetFileName(current));
+            if (File.Exists(intermediate) || Directory.Exists(intermediate))
+                throw new IOException("The move destination is already occupied.");
+            var moved = FileSystemService.ShellMove(new[] { current }, targetDirectory, _ownerHandle, recordOperation: false);
+            if (moved.Count != 1 || File.Exists(current) || Directory.Exists(current) ||
+                (!File.Exists(intermediate) && !Directory.Exists(intermediate)))
+                throw new IOException("The item could not be moved.");
+            current = intermediate;
+            _pendingPath = current;
+        }
+
+        if (!string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!FileSystemService.ShellRename(current, Path.GetFileName(target), _ownerHandle, recordOperation: false))
+                throw new IOException("The moved item could not be renamed.");
+            try { TagManager.Instance.HandleRename(current, target); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+        }
+        _pendingPath = null;
     }
 }
 
@@ -121,15 +154,15 @@ public class CopyOperation : FileOperation
     public string DestinationFolder { get; private set; }
     public List<string> CreatedPaths { get; private set; }
     private IntPtr _ownerHandle;
-    private bool _renameOnCollision;
+    private List<FileTreeSnapshot?> _snapshots;
 
     public CopyOperation(string[] sourcePaths, string destinationFolder, IEnumerable<string> actualCreatedPaths, IntPtr ownerHandle, bool renameOnCollision)
     {
         SourcePaths = new List<string>(sourcePaths);
         DestinationFolder = destinationFolder;
         _ownerHandle = ownerHandle;
-        _renameOnCollision = renameOnCollision;
         CreatedPaths = new List<string>(actualCreatedPaths);
+        _snapshots = CreatedPaths.Select(FileTreeSnapshot.Capture).ToList();
     }
 
     public override string GetDescription()
@@ -142,16 +175,23 @@ public class CopyOperation : FileOperation
     public override void Redo()
     {
         // Copy from source to destination
-        var actualPaths = FileSystemService.ShellCopy(SourcePaths.ToArray(), DestinationFolder, _ownerHandle, _renameOnCollision, recordOperation: false);
+        var actualPaths = FileSystemService.ShellCopyNewItems(SourcePaths.ToArray(), DestinationFolder, _ownerHandle);
         if (actualPaths.Count != SourcePaths.Count)
             throw new IOException("The copy could not be redone completely.");
 
         CreatedPaths = actualPaths;
+        _snapshots = CreatedPaths.Select(FileTreeSnapshot.Capture).ToList();
     }
 
     public override void Undo()
     {
-        // Delete the copied files (using the actual recorded paths)
+        // A copied folder may contain files added or edited since the copy.
+        for (int i = 0; i < CreatedPaths.Count; i++)
+        {
+            if (_snapshots[i] == null || !_snapshots[i]!.Matches(CreatedPaths[i]))
+                throw new IOException("A copied item has changed or cannot be verified.");
+        }
+
         if (!FileSystemService.ShellDelete(CreatedPaths.ToArray(), _ownerHandle, recordOperation: false))
             throw new IOException("The copied items could not be removed during undo.");
     }
@@ -204,63 +244,72 @@ public class CreateFileOperation : FileOperation
 {
     public string FilePath { get; private set; }
     private byte[]? _cachedContent;
+    private DateTime _lastWriteUtc;
 
     public CreateFileOperation(string filePath)
     {
         FilePath = filePath;
-        // Capture file content at creation time so we can re-create it on Redo if needed.
+        CaptureContent();
+    }
+
+    private void CaptureContent()
+    {
         try
         {
-            if (File.Exists(filePath))
-                _cachedContent = File.ReadAllBytes(filePath);
+            _cachedContent = File.ReadAllBytes(FilePath);
+            _lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _cachedContent = Array.Empty<byte>();
+            // An unreadable original must never be treated as an empty file.
+            _cachedContent = null;
         }
     }
 
-    public override string GetDescription()
-    {
-        return $"Create file {Path.GetFileName(FilePath)}";
-    }
+    public override string GetDescription() => $"Create file {Path.GetFileName(FilePath)}";
 
     public override void Redo()
     {
-        // Undo sends the file to the Recycle Bin via ShellDelete.
-        // Try to restore it from there first.
-        try
-        {
-            if (FileSystemService.RestoreFromRecycleBin(new[] { FilePath }, IntPtr.Zero, showFailureMessage: false) && File.Exists(FilePath))
-                return;
-        }
-        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+        if (_cachedContent == null)
+            throw new IOException("The original file content was not captured.");
 
-        // Fallback: re-create the file with the cached content.
-        try
-        {
-            if (File.Exists(FilePath) || Directory.Exists(FilePath))
-                throw new IOException("The original path is occupied by another item.");
+        var directory = Path.GetDirectoryName(FilePath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
 
-            var dir = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllBytes(FilePath, _cachedContent ?? Array.Empty<byte>());
-        }
-        catch (Exception ex)
-        {
-            throw new IOException($"Could not re-create file: {ex.Message}", ex);
-        }
+        // CreateNew also protects against a file appearing after the check.
+        using (var stream = new FileStream(FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            stream.Write(_cachedContent);
+        _lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
     }
 
     public override void Undo()
     {
-        // Delete the created file (sends to Recycle Bin)
-        if (File.Exists(FilePath))
+        if (_cachedContent == null || !File.Exists(FilePath))
+            throw new IOException("The original file is unavailable for undo.");
+
+        var info = new FileInfo(FilePath);
+        if (info.Length != _cachedContent.Length || info.LastWriteTimeUtc != _lastWriteUtc)
+            throw new IOException("The created file has changed since it was created.");
+
+        using (var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            if (!FileSystemService.ShellDelete(new[] { FilePath }, IntPtr.Zero, recordOperation: false))
-                throw new IOException("The created file could not be removed.");
+            byte[] buffer = new byte[8192];
+            int offset = 0;
+            int count;
+            while ((count = stream.Read(buffer)) > 0)
+            {
+                if (offset + count > _cachedContent.Length ||
+                    !buffer.AsSpan(0, count).SequenceEqual(_cachedContent.AsSpan(offset, count)))
+                    throw new IOException("The created file has changed since it was created.");
+                offset += count;
+            }
+            if (offset != _cachedContent.Length)
+                throw new IOException("The created file has changed since it was created.");
         }
+
+        if (!FileSystemService.ShellDelete(new[] { FilePath }, IntPtr.Zero, recordOperation: false))
+            throw new IOException("The created file could not be removed.");
     }
 }
 
@@ -315,11 +364,34 @@ public class BatchOperation : FileOperation
     public List<FileOperation> Operations { get; private set; }
     public string BatchDescription { get; private set; }
 
+    private int _appliedCount;
+    internal int AppliedCount => _appliedCount;
+
     public BatchOperation(List<FileOperation> operations, string description = "LLM Actions")
+        : this(Flatten(operations), description, applied: true) { }
+
+    private static List<FileOperation> Flatten(IEnumerable<FileOperation> operations)
+    {
+        var result = new List<FileOperation>();
+        foreach (var operation in operations)
+        {
+            if (operation is BatchOperation batch && batch.AppliedCount == batch.Operations.Count)
+                result.AddRange(Flatten(batch.Operations));
+            else
+                result.Add(operation);
+        }
+        return result;
+    }
+
+    private BatchOperation(List<FileOperation> operations, string description, bool applied)
     {
         Operations = new List<FileOperation>(operations);
         BatchDescription = description;
+        _appliedCount = applied ? Operations.Count : 0;
     }
+
+    internal BatchOperation Slice(int start, int count, bool applied)
+        => new(Operations.GetRange(start, count), BatchDescription, applied);
 
     public override string GetDescription()
     {
@@ -330,19 +402,19 @@ public class BatchOperation : FileOperation
 
     public override void Undo()
     {
-        // Undo in reverse order
-        for (int i = Operations.Count - 1; i >= 0; i--)
+        while (_appliedCount > 0)
         {
-            Operations[i].Undo();
+            Operations[_appliedCount - 1].Undo();
+            _appliedCount--;
         }
     }
 
     public override void Redo()
     {
-        // Redo in original order
-        foreach (var op in Operations)
+        while (_appliedCount < Operations.Count)
         {
-            op.Redo();
+            Operations[_appliedCount].Redo();
+            _appliedCount++;
         }
     }
 }

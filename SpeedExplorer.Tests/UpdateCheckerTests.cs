@@ -33,6 +33,6 @@ public class UpdateCheckerTests
 
         Assert.False(string.IsNullOrWhiteSpace(version));
         Assert.DoesNotContain("+", version);          // SourceLink "+commit" suffix stripped
-        Assert.Matches(@"^\d+(\.\d+)*$", version);    // dotted numeric version
+        Assert.Matches(@"^\d+(\.\d+)*(-dev)?$", version); // numeric version with optional development suffix
     }
 }

@@ -1,165 +1,100 @@
 using System;
 using System.Collections.Generic;
+using System.Windows.Forms;
 
 namespace SpeedExplorer;
 
-/// <summary>
-/// Manages undo/redo stacks for file operations
-/// Singleton pattern ensures single instance across application
-/// </summary>
 public class UndoRedoManager
 {
-    private static UndoRedoManager? _instance;
-    private static readonly object _lock = new object();
+    private static readonly Lazy<UndoRedoManager> Shared = new(() => new UndoRedoManager());
+    public static UndoRedoManager Instance => Shared.Value;
 
-    private Stack<FileOperation> _undoStack;
-    private Stack<FileOperation> _redoStack;
-    private readonly object _operationGate = new();
+    private readonly object _gate = new();
+    private readonly Stack<FileOperation> _undoStack = new();
+    private readonly Stack<FileOperation> _redoStack = new();
+    private readonly Action<string, string> _reportError;
 
-    public static UndoRedoManager Instance
+    internal UndoRedoManager(Action<string, string>? reportError = null)
     {
-        get
-        {
-            if (_instance == null)
-            {
-                lock (_lock)
-                {
-                    if (_instance == null)
-                    {
-                        _instance = new UndoRedoManager();
-                    }
-                }
-            }
-            return _instance;
-        }
+        _reportError = reportError ?? ((title, message) => MessageBox.Show(
+            message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning));
     }
 
-    private UndoRedoManager()
-    {
-        _undoStack = new Stack<FileOperation>();
-        _redoStack = new Stack<FileOperation>();
-    }
+    public bool CanUndo { get { lock (_gate) return _undoStack.Count > 0; } }
+    public bool CanRedo { get { lock (_gate) return _redoStack.Count > 0; } }
 
-    public bool CanUndo { get { lock (_lock) { return _undoStack.Count > 0; } } }
-    public bool CanRedo { get { lock (_lock) { return _redoStack.Count > 0; } } }
-
-    /// <summary>
-    /// Records a new operation. Clears the redo stack.
-    /// </summary>
     public void RecordOperation(FileOperation operation)
     {
-        lock (_operationGate)
+        lock (_gate)
         {
-            lock (_lock)
-            {
-                _undoStack.Push(operation);
-                _redoStack.Clear(); // New action invalidates redo history
-            }
+            _undoStack.Push(operation);
+            _redoStack.Clear();
         }
     }
 
-    /// <summary>
-    /// Undoes the most recent operation
-    /// </summary>
-    public FileOperation? Undo()
-    {
-        lock (_operationGate)
-        {
-            FileOperation? operation;
-            lock (_lock)
-            {
-                if (_undoStack.Count == 0)
-                    return null;
-                operation = _undoStack.Pop();
-            }
+    public FileOperation? Undo() => Transfer(undo: true);
+    public FileOperation? Redo() => Transfer(undo: false);
 
+    private FileOperation? Transfer(bool undo)
+    {
+        lock (_gate)
+        {
+            var from = undo ? _undoStack : _redoStack;
+            var to = undo ? _redoStack : _undoStack;
+            if (from.Count == 0)
+                return null;
+
+            var operation = from.Peek();
             try
             {
-                operation.Undo();
-                lock (_lock) { _redoStack.Push(operation); }
+                if (undo) operation.Undo();
+                else operation.Redo();
+                from.Pop();
+                to.Push(operation);
                 return operation;
             }
             catch (Exception ex)
             {
-                // If undo fails, don't push to redo stack
-                System.Windows.Forms.MessageBox.Show(
-                    $"Undo failed: {ex.Message}\n\nOperation: {operation.GetDescription()}",
-                    "Undo Error",
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Warning);
+                // A batch can fail after some children have succeeded. Split it
+                // at the actual boundary so each stack reflects the disk state.
+                if (operation is BatchOperation batch)
+                {
+                    int applied = batch.AppliedCount;
+                    int count = batch.Operations.Count;
+                    bool progressed = undo ? applied < count : applied > 0;
+                    if (progressed)
+                    {
+                        from.Pop();
+                        if (applied > 0)
+                            _undoStack.Push(batch.Slice(0, applied, applied: true));
+                        if (applied < count)
+                            _redoStack.Push(batch.Slice(applied, count - applied, applied: false));
+                    }
+                }
+                string action = undo ? "Undo" : "Redo";
+                _reportError(action + " Error", $"{action} failed: {ex.Message}\n\nOperation: {operation.GetDescription()}");
                 return null;
             }
         }
     }
 
-    /// <summary>
-    /// Redoes the most recently undone operation
-    /// </summary>
-    public FileOperation? Redo()
-    {
-        lock (_operationGate)
-        {
-            FileOperation? operation;
-            lock (_lock)
-            {
-                if (_redoStack.Count == 0)
-                    return null;
-                operation = _redoStack.Pop();
-            }
-
-            try
-            {
-                operation.Redo();
-                lock (_lock) { _undoStack.Push(operation); }
-                return operation;
-            }
-            catch (Exception ex)
-            {
-                // If redo fails, don't push back to undo stack
-                System.Windows.Forms.MessageBox.Show(
-                    $"Redo failed: {ex.Message}\n\nOperation: {operation.GetDescription()}",
-                    "Redo Error",
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Warning);
-                return null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Gets description of the next undo operation
-    /// </summary>
     public string GetUndoDescription()
     {
-        lock (_lock)
-        {
-            if (_undoStack.Count == 0)
-                return Localization.T("undo");
-
-            return string.Format(Localization.T("undo_with"), _undoStack.Peek().GetDescription());
-        }
+        lock (_gate)
+            return _undoStack.Count == 0 ? Localization.T("undo")
+                : string.Format(Localization.T("undo_with"), _undoStack.Peek().GetDescription());
     }
 
-    /// <summary>
-    /// Gets description of the next redo operation
-    /// </summary>
     public string GetRedoDescription()
     {
-        lock (_lock)
-        {
-            if (_redoStack.Count == 0)
-                return Localization.T("redo");
-
-            return string.Format(Localization.T("redo_with"), _redoStack.Peek().GetDescription());
-        }
+        lock (_gate)
+            return _redoStack.Count == 0 ? Localization.T("redo")
+                : string.Format(Localization.T("redo_with"), _redoStack.Peek().GetDescription());
     }
 
-    /// <summary>
-    /// Clears both undo and redo stacks
-    /// </summary>
     public void Clear()
     {
-        lock (_lock)
+        lock (_gate)
         {
             _undoStack.Clear();
             _redoStack.Clear();

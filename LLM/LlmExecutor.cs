@@ -131,11 +131,14 @@ public class LlmExecutor
         return _operations;
     }
 
+    internal List<FileOperation> GetCompletedOperations() => new(_operations);
+
     /// <summary>
     /// Executes commands inside an agent loop block and returns string feedback for the LLM.
     /// </summary>
     public (List<string> Feedback, List<FileOperation> Operations) ExecuteAgenticCommands(List<LlmCommand> commands)
     {
+        _operations.Clear();
         var feedback = new List<string>();
         var writeCommands = new List<LlmCommand>();
         var readCommands = new List<LlmCommand>();
@@ -1542,9 +1545,9 @@ public class LlmExecutor
         try
         {
             File.Move(sourcePath, destPath);
-            TagManager.Instance.HandleRename(sourcePath, destPath);
             var directory = Path.GetDirectoryName(sourcePath)!;
             _operations.Add(new RenameOperation(directory, Path.GetFileName(sourcePath), newName, _ownerHandle));
+            TagManager.Instance.HandleRename(sourcePath, destPath);
             LlmDebugLogger.LogExecution($"rename: '{Path.GetFileName(sourcePath)}' -> '{newName}'");
         }
         catch (Exception ex)
@@ -1599,9 +1602,9 @@ public class LlmExecutor
             try
             {
                 File.Move(file, newPath);
-                TagManager.Instance.HandleRename(file, newPath);
                 movedFiles.Add(file);
                 destPaths.Add(newPath);
+                TagManager.Instance.HandleRename(file, newPath);
                 LlmDebugLogger.LogExecution($"move: '{fileName}' -> '{destination}'");
             }
             catch (Exception ex)
@@ -1614,8 +1617,9 @@ public class LlmExecutor
         // Record for undo
         if (movedFiles.Count > 0)
         {
-            var op = new MoveOperation(movedFiles.ToArray(), destination, destPaths, _ownerHandle);
-            _operations.Add(op);
+            var moves = movedFiles.Select((source, index) => (FileOperation)new MoveOperation(
+                new[] { source }, destination, new[] { destPaths[index] }, _ownerHandle)).ToList();
+            _operations.Add(moves.Count == 1 ? moves[0] : new BatchOperation(moves, "Move items"));
         }
     }
 

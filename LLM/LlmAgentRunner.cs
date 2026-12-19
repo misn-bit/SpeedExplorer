@@ -38,6 +38,7 @@ public class LlmAgentRunner
 {
     private readonly LlmModelManager _modelManager;
     private readonly LlmAgentImageReader _imageReader;
+    private readonly Func<string, string, CancellationToken, Task<(bool Success, HttpStatusCode Status, string Body)>> _sendRequest;
 
     /// <summary>Most images worth reading in one loop. Each read is a full vision call.</summary>
     private const int MaxImageReadsPerLoop = 3;
@@ -68,10 +69,14 @@ public class LlmAgentRunner
     public string LastAgentFinalResponse { get; private set; } = "";
     public LlmAgentRunReport? LastAgentRunReport { get; private set; }
 
-    public LlmAgentRunner(LlmModelManager modelManager)
+    public LlmAgentRunner(LlmModelManager modelManager) : this(modelManager, PostLlmRequestAsync) { }
+
+    internal LlmAgentRunner(LlmModelManager modelManager,
+        Func<string, string, CancellationToken, Task<(bool Success, HttpStatusCode Status, string Body)>> sendRequest)
     {
         _modelManager = modelManager;
         _imageReader = new LlmAgentImageReader(modelManager);
+        _sendRequest = sendRequest;
     }
 
     public async Task<List<FileOperation>> RunAgenticTaskAsync(
@@ -177,244 +182,267 @@ public class LlmAgentRunner
             }
         }
 
-        while (loopCount < maxLoops)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            loopCount++;
-            TrimHistoryToBudget();
-
-            // Refresh the snapshot if anything was written in a previous loop.
-            bool snapshotRefreshed = snapshotDirty;
-            if (snapshotRefreshed)
+            while (loopCount < maxLoops)
             {
-                snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory, snapshotMaxEntries));
-                snapshotDirty = false;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                loopCount++;
+                TrimHistoryToBudget();
 
-            // Append volatile context as a trailing message instead of mutating the
-            // system prompt, and only when it actually changed. This keeps every
-            // request a strict prefix-extension of the previous one so the backend
-            // can reuse its KV cache instead of reprocessing the whole prompt.
-            bool includeSnapshot = !contextSent || snapshotRefreshed;
-            bool includeDigest = digestHistory.Count > lastDigestSent;
-            if (includeSnapshot || includeDigest)
-            {
-                var ctxParts = new List<string>();
-                if (includeSnapshot)
-                    ctxParts.Add("[Current Directory Snapshot]\n" + snapshot);
-                if (includeDigest)
-                    ctxParts.Add("[Earlier work in this run]\n" + BuildDigest(digestHistory));
-                conversation.Add(new ConvEntry("user", new { role = "user", content = "[Context refresh]\n" + string.Join("\n\n", ctxParts) }, isContext: true));
-                contextSent = true;
-                lastDigestSent = digestHistory.Count;
-            }
-
-            var messages = new List<object>
-            {
-                new { role = "system", content = systemContent },
-                new { role = "user", content = userObjective }
-            };
-            messages.AddRange(conversation.Select(e => e.Message));
-
-            progress?.Report($"[Loop {loopCount}/{maxLoops}] Thinking...");
-
-            var requestData = BuildAgentRequest(
-                model,
-                messages,
-                LlmPromptBuilder.GetAgenticJsonSchema());
-
-            string json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
-            LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount}", "", json);
-
-            string responseString;
-            try
-            {
-                var (success, status, body) = await PostLlmRequestAsync(requestUrl, json, cancellationToken);
-                responseString = body;
-                LlmDebugLogger.LogResponse(responseString);
-
-                if (!success)
+                // Refresh the snapshot if anything was written in a previous loop.
+                bool snapshotRefreshed = snapshotDirty;
+                if (snapshotRefreshed)
                 {
-                    bool retried = false;
-                    if (status == HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
+                    snapshot = await Task.Run(() => LlmPromptBuilder.BuildAgentSnapshot(currentDirectory, snapshotMaxEntries));
+                    snapshotDirty = false;
+                }
+
+                // Append volatile context as a trailing message instead of mutating the
+                // system prompt, and only when it actually changed. This keeps every
+                // request a strict prefix-extension of the previous one so the backend
+                // can reuse its KV cache instead of reprocessing the whole prompt.
+                bool includeSnapshot = !contextSent || snapshotRefreshed;
+                bool includeDigest = digestHistory.Count > lastDigestSent;
+                if (includeSnapshot || includeDigest)
+                {
+                    var ctxParts = new List<string>();
+                    if (includeSnapshot)
+                        ctxParts.Add("[Current Directory Snapshot]\n" + snapshot);
+                    if (includeDigest)
+                        ctxParts.Add("[Earlier work in this run]\n" + BuildDigest(digestHistory));
+                    conversation.Add(new ConvEntry("user", new { role = "user", content = "[Context refresh]\n" + string.Join("\n\n", ctxParts) }, isContext: true));
+                    contextSent = true;
+                    lastDigestSent = digestHistory.Count;
+                }
+
+                var messages = new List<object>
+                {
+                    new { role = "system", content = systemContent },
+                    new { role = "user", content = userObjective }
+                };
+                messages.AddRange(conversation.Select(e => e.Message));
+
+                progress?.Report($"[Loop {loopCount}/{maxLoops}] Thinking...");
+
+                var requestData = BuildAgentRequest(
+                    model,
+                    messages,
+                    LlmPromptBuilder.GetAgenticJsonSchema());
+
+                string json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
+                LlmDebugLogger.LogRequest("", $"Agent Loop {loopCount}", "", json);
+
+                string responseString;
+                try
+                {
+                    var (success, status, body) = await _sendRequest(requestUrl, json, cancellationToken);
+                    responseString = body;
+                    LlmDebugLogger.LogResponse(responseString);
+
+                    if (!success)
                     {
-                        // Retry once as plain text for backends that reject structured output variants.
-                        var textRequestData = new
+                        bool retried = false;
+                        if (status == HttpStatusCode.BadRequest || IsLikelyChannelError(responseString))
                         {
-                            model = model,
-                            messages = messages,
-                            response_format = new { type = "text" },
-                            stream = false
-                        };
-                        string textJson = JsonSerializer.Serialize(textRequestData, new JsonSerializerOptions { WriteIndented = true });
-                        var (textSuccess, _, textBody) = await PostLlmRequestAsync(requestUrl, textJson, cancellationToken);
-                        responseString = textBody;
-                        LlmDebugLogger.LogResponse(responseString);
-                        if (textSuccess)
-                        {
-                            retried = true;
-                        }
-                        else
-                        {
-                            // Retry once without any response_format.
-                            var noSchemaRequestData = new { model = model, messages = messages, stream = false };
-                            string noSchemaJson = JsonSerializer.Serialize(noSchemaRequestData, new JsonSerializerOptions { WriteIndented = true });
-                            var (noSchemaSuccess, noSchemaStatus, noSchemaBody) = await PostLlmRequestAsync(requestUrl, noSchemaJson, cancellationToken);
-                            responseString = noSchemaBody;
+                            // Retry once as plain text for backends that reject structured output variants.
+                            var textRequestData = new
+                            {
+                                model = model,
+                                messages = messages,
+                                response_format = new { type = "text" },
+                                stream = false
+                            };
+                            string textJson = JsonSerializer.Serialize(textRequestData, new JsonSerializerOptions { WriteIndented = true });
+                            var (textSuccess, _, textBody) = await _sendRequest(requestUrl, textJson, cancellationToken);
+                            responseString = textBody;
                             LlmDebugLogger.LogResponse(responseString);
-                            retried = noSchemaSuccess;
-                            if (!retried)
-                                status = noSchemaStatus;
+                            if (textSuccess)
+                            {
+                                retried = true;
+                            }
+                            else
+                            {
+                                // Retry once without any response_format.
+                                var noSchemaRequestData = new { model = model, messages = messages, stream = false };
+                                string noSchemaJson = JsonSerializer.Serialize(noSchemaRequestData, new JsonSerializerOptions { WriteIndented = true });
+                                var (noSchemaSuccess, noSchemaStatus, noSchemaBody) = await _sendRequest(requestUrl, noSchemaJson, cancellationToken);
+                                responseString = noSchemaBody;
+                                LlmDebugLogger.LogResponse(responseString);
+                                retried = noSchemaSuccess;
+                                if (!retried)
+                                    status = noSchemaStatus;
+                            }
+                        }
+
+                        if (!retried)
+                        {
+                            stopReason = $"API failed: {status}";
+                            LlmDebugLogger.LogError($"Agent loop API failed: {status} - {responseString}");
+                            progress?.Report($"[Error] {stopReason}");
+                            break;
                         }
                     }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    stopReason = $"Network error: {ex.Message}";
+                    progress?.Report($"[Error] {stopReason}");
+                    break;
+                }
 
-                    if (!retried)
+                string contentStr = LlmModelManager.ExtractAssistantContent(responseString);
+                if (string.IsNullOrWhiteSpace(contentStr))
+                    contentStr = responseString;
+
+                LlmAgentResponse agentResp;
+                try
+                {
+                    agentResp = LlmParsers.ParseAgenticResponse(contentStr);
+                }
+                catch (Exception ex)
+                {
+                    progress?.Report("[Repair] Agent returned malformed JSON. Attempting repair...");
+                    var repaired = await TryRepairAgentResponseAsync(requestUrl, model, contentStr, cancellationToken);
+                    if (repaired != null)
                     {
-                        stopReason = $"API failed: {status}";
-                        LlmDebugLogger.LogError($"Agent loop API failed: {status} - {responseString}");
+                        agentResp = repaired;
+                        progress?.Report("[Repair] Recovered agent response.");
+                    }
+                    else
+                    {
+                        stopReason = $"Agent returned invalid JSON: {ex.Message}";
                         progress?.Report($"[Error] {stopReason}");
                         break;
                     }
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                stopReason = $"Network error: {ex.Message}";
-                progress?.Report($"[Error] {stopReason}");
-                break;
-            }
 
-            string contentStr = LlmModelManager.ExtractAssistantContent(responseString);
-            if (string.IsNullOrWhiteSpace(contentStr))
-                contentStr = responseString;
+                if (!string.IsNullOrEmpty(agentResp.Thought))
+                    progress?.Report($"💡 Thought: {agentResp.Thought}");
 
-            LlmAgentResponse agentResp;
-            try
-            {
-                agentResp = LlmParsers.ParseAgenticResponse(contentStr);
-            }
-            catch (Exception ex)
-            {
-                progress?.Report("[Repair] Agent returned malformed JSON. Attempting repair...");
-                var repaired = await TryRepairAgentResponseAsync(requestUrl, model, contentStr, cancellationToken);
-                if (repaired != null)
+                var commandsToExecute = SummarizeCommandsForExecutor(agentResp.Commands);
+
+                if (commandsToExecute.Count == 0)
                 {
-                    agentResp = repaired;
-                    progress?.Report("[Repair] Recovered agent response.");
-                }
-                else
-                {
-                    stopReason = $"Agent returned invalid JSON: {ex.Message}";
-                    progress?.Report($"[Error] {stopReason}");
+                    // Natural termination: the model returned no commands -> task is done.
+                    completed = true;
+                    finalMessage = (agentResp.Message ?? "").Trim();
+                    stopReason = "Agent reported the task complete.";
+                    progress?.Report("✨ [Agent finished successfully]");
+                    runNotes.Add($"Loop {loopCount}: task complete (model returned no commands).");
                     break;
                 }
-            }
 
-            if (!string.IsNullOrEmpty(agentResp.Thought))
-                progress?.Report($"💡 Thought: {agentResp.Thought}");
+                // Vision commands (read_image) leave the text-only executor: they need their own
+                // multimodal request. Running them first lets a batch that reads images and then
+                // moves them act on what the vision pass reported.
+                var imageCommands = commandsToExecute
+                    .Where(c => string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var textCommands = commandsToExecute
+                    .Where(c => !string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var imageFeedback = new List<string>();
 
-            var commandsToExecute = SummarizeCommandsForExecutor(agentResp.Commands);
-
-            if (commandsToExecute.Count == 0)
-            {
-                // Natural termination: the model returned no commands -> task is done.
-                completed = true;
-                finalMessage = (agentResp.Message ?? "").Trim();
-                stopReason = "Agent reported the task complete.";
-                progress?.Report("✨ [Agent finished successfully]");
-                runNotes.Add($"Loop {loopCount}: task complete (model returned no commands).");
-                break;
-            }
-
-            // Vision commands (read_image) leave the text-only executor: they need their own
-            // multimodal request. Running them first lets a batch that reads images and then
-            // moves them act on what the vision pass reported.
-            var imageCommands = commandsToExecute
-                .Where(c => string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var textCommands = commandsToExecute
-                .Where(c => !string.Equals(c.Cmd, "read_image", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var imageFeedback = new List<string>();
-
-            if (imageCommands.Count > 0)
-            {
-                int read = Math.Min(imageCommands.Count, MaxImageReadsPerLoop);
-                progress?.Report($"🖼️ Reading {read} image(s) with the vision model...");
-                imageFeedback = await ReadImagesAsync(imageCommands.Take(read).ToList(), executor, requestUrl, model, cancellationToken);
-                if (imageCommands.Count > read)
+                if (imageCommands.Count > 0)
                 {
-                    imageFeedback.Add($"[read_image] Only {read} of {imageCommands.Count} requested images were read this loop (vision calls are expensive). Call read_image again for the rest.");
+                    int read = Math.Min(imageCommands.Count, MaxImageReadsPerLoop);
+                    progress?.Report($"🖼️ Reading {read} image(s) with the vision model...");
+                    imageFeedback = await ReadImagesAsync(imageCommands.Take(read).ToList(), executor, requestUrl, model, cancellationToken);
+                    if (imageCommands.Count > read)
+                    {
+                        imageFeedback.Add($"[read_image] Only {read} of {imageCommands.Count} requested images were read this loop (vision calls are expensive). Call read_image again for the rest.");
+                    }
                 }
+
+                // Execute commands.
+                int readOnlyCount = commandsToExecute.Count(c => IsReadOnlyAgentCommand(c.Cmd));
+                totalCommands += commandsToExecute.Count;
+                totalReadOnlyCommands += readOnlyCount;
+                totalWriteCommands += commandsToExecute.Count - readOnlyCount;
+
+                List<string> feedbackList = new List<string>(imageFeedback);
+                int opRecordCount = 0;
+
+                if (textCommands.Count > 0)
+                {
+                    progress?.Report($"⚙️ Executing {textCommands.Count} command(s)...");
+                    // Command execution is synchronous disk work (directory walks, grep reads,
+                    // writes, tag persistence). Run it off the UI thread so a large tree or a
+                    // slow scan stays a slow loop instead of a frozen window. The executor is
+                    // per-run and only touched from this loop, so no extra locking is needed.
+                    try
+                    {
+                        var (executorFeedback, ops) = await Task.Run(() => executor.ExecuteAgenticCommands(textCommands));
+                        allOps.AddRange(ops);
+                        opRecordCount = ops.Count;
+                        feedbackList.AddRange(executorFeedback);
+                    }
+                    catch
+                    {
+                        allOps.AddRange(executor.GetCompletedOperations());
+                        throw;
+                    }
+                }
+
+                bool anyWrite = textCommands.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
+                if (anyWrite)
+                    snapshotDirty = true;
+
+                string loopSummary = SummarizeCommands(commandsToExecute);
+
+                runNotes.Add($"Loop {loopCount}: {loopSummary} ({opRecordCount} op record(s))");
+
+                progress?.Report($"✅ Feedback received ({feedbackList.Count} items).");
+
+                // An image report is the payload of its loop, so a loop that read images gets a
+                // larger feedback budget than the text-only default.
+                string feedback = BuildAgentFeedbackForHistory(
+                    feedbackList,
+                    feedbackBudgetChars + (imageFeedback.Count > 0 ? FeedbackBudgetCharsWithImages : 0));
+
+                // Real per-loop turn in history. Include the commands the model sent
+                // so the next loop sees what it already did (and avoids repeating it).
+                var turnParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(agentResp.Thought))
+                    turnParts.Add($"Thought: {agentResp.Thought}");
+                if (!string.IsNullOrWhiteSpace(loopSummary) && !string.Equals(loopSummary, "no commands", StringComparison.OrdinalIgnoreCase))
+                    turnParts.Add($"Sent: {loopSummary}");
+                string assistantTurn = turnParts.Count > 0 ? string.Join(" ", turnParts) : "(no thought)";
+
+                // Guard against the model repeating the exact same command(s) back-to-back:
+                // tell it plainly what came back so it changes what it does.
+                if (!string.IsNullOrWhiteSpace(loopSummary) && loopSummary == lastSentSignature)
+                {
+                    feedback += "\n[Notice] You sent this exact command(s) in the immediately previous loop. The feedback above is what came back. Change your approach, or return commands:[] with your final message.";
+                }
+                lastSentSignature = loopSummary;
+
+                conversation.Add(new ConvEntry("assistant", new { role = "assistant", content = assistantTurn }));
+                conversation.Add(new ConvEntry("user", new { role = "user", content = feedback }, messageContent: feedback));
+                verbatimFeedbackChars += feedback.Length;
+                turnSummaries.Add($"Loop {loopCount}: {loopSummary}");
+
+                // History is trimmed BEFORE the next request, not after this one, so the guard
+                // always sees what is actually about to be sent.
+                TrimHistoryToBudget();
             }
 
-            // Execute commands.
-            int readOnlyCount = commandsToExecute.Count(c => IsReadOnlyAgentCommand(c.Cmd));
-            totalCommands += commandsToExecute.Count;
-            totalReadOnlyCommands += readOnlyCount;
-            totalWriteCommands += commandsToExecute.Count - readOnlyCount;
-
-            List<string> feedbackList = new List<string>(imageFeedback);
-            int opRecordCount = 0;
-
-            if (textCommands.Count > 0)
-            {
-                progress?.Report($"⚙️ Executing {textCommands.Count} command(s)...");
-                // Command execution is synchronous disk work (directory walks, grep reads,
-                // writes, tag persistence). Run it off the UI thread so a large tree or a
-                // slow scan stays a slow loop instead of a frozen window. The executor is
-                // per-run and only touched from this loop, so no extra locking is needed.
-                var (executorFeedback, ops) = await Task.Run(() => executor.ExecuteAgenticCommands(textCommands));
-                allOps.AddRange(ops);
-                opRecordCount = ops.Count;
-                feedbackList.AddRange(executorFeedback);
-            }
-
-            bool anyWrite = textCommands.Any(c => !IsReadOnlyAgentCommand(c.Cmd));
-            if (anyWrite)
-                snapshotDirty = true;
-
-            string loopSummary = SummarizeCommands(commandsToExecute);
-
-            runNotes.Add($"Loop {loopCount}: {loopSummary} ({opRecordCount} op record(s))");
-
-            progress?.Report($"✅ Feedback received ({feedbackList.Count} items).");
-
-            // An image report is the payload of its loop, so a loop that read images gets a
-            // larger feedback budget than the text-only default.
-            string feedback = BuildAgentFeedbackForHistory(
-                feedbackList,
-                feedbackBudgetChars + (imageFeedback.Count > 0 ? FeedbackBudgetCharsWithImages : 0));
-
-            // Real per-loop turn in history. Include the commands the model sent
-            // so the next loop sees what it already did (and avoids repeating it).
-            var turnParts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(agentResp.Thought))
-                turnParts.Add($"Thought: {agentResp.Thought}");
-            if (!string.IsNullOrWhiteSpace(loopSummary) && !string.Equals(loopSummary, "no commands", StringComparison.OrdinalIgnoreCase))
-                turnParts.Add($"Sent: {loopSummary}");
-            string assistantTurn = turnParts.Count > 0 ? string.Join(" ", turnParts) : "(no thought)";
-
-            // Guard against the model repeating the exact same command(s) back-to-back:
-            // tell it plainly what came back so it changes what it does.
-            if (!string.IsNullOrWhiteSpace(loopSummary) && loopSummary == lastSentSignature)
-            {
-                feedback += "\n[Notice] You sent this exact command(s) in the immediately previous loop. The feedback above is what came back. Change your approach, or return commands:[] with your final message.";
-            }
-            lastSentSignature = loopSummary;
-
-            conversation.Add(new ConvEntry("assistant", new { role = "assistant", content = assistantTurn }));
-            conversation.Add(new ConvEntry("user", new { role = "user", content = feedback }, messageContent: feedback));
-            verbatimFeedbackChars += feedback.Length;
-            turnSummaries.Add($"Loop {loopCount}: {loopSummary}");
-
-            // History is trimmed BEFORE the next request, not after this one, so the guard
-            // always sees what is actually about to be sent.
-            TrimHistoryToBudget();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Return the completed operations so the caller can register undo.
+            stopReason = "Cancelled by the user.";
+        }
+        catch (Exception ex)
+        {
+            // Preserve completed writes even if a later step fails.
+            stopReason = $"Agent stopped: {ex.Message}";
+            LlmDebugLogger.LogError(stopReason);
         }
 
         if (!completed && string.IsNullOrEmpty(stopReason))
