@@ -53,7 +53,7 @@ public static class LlmDebugLogger
             sb.AppendLine("Vision Metadata:");
             foreach (var stat in imageStats)
             {
-                sb.AppendLine($"  - {Path.GetFileName(stat.Path)}: {stat.OrigW}x{stat.OrigH} -> {stat.NewW}x{stat.NewH} ({stat.Bytes / 1024.0:F1} KB)");
+                sb.AppendLine($"  - {Path.GetFileName(stat.Path)}: {stat.OrigW}x{stat.OrigH} -> {stat.NewW}x{stat.NewH} ({stat.Bytes / 1024.0:F1} KB, {stat.MimeType})");
             }
         }
 

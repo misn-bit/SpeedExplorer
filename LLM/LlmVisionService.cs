@@ -65,8 +65,8 @@ public class LlmVisionService
             stats = s;
             string base64 = Convert.ToBase64String(imageBytes);
             
-            // Vision models prefer JPEG for efficiency
-            string mime = "image/jpeg";
+            // Payload format: JPEG after conversion, or the source format when passed through untouched.
+            string mime = s.MimeType;
 
             contentList.Add(new 
             { 
@@ -125,7 +125,7 @@ public class LlmVisionService
                 var retryContentList = new List<object>
                 {
                     new { type = "text", text = userPrompt },
-                    new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{retryBase64}" } }
+                    new { type = "image_url", image_url = new { url = $"data:{retryStats.MimeType};base64,{retryBase64}" } }
                 };
                 var retryMessages = new[]
                 {
@@ -316,7 +316,7 @@ public class LlmVisionService
             var contentList = new List<object>
             {
                 new { type = "text", text = userPrompt },
-                new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{base64}" } }
+                new { type = "image_url", image_url = new { url = $"data:{imageStats.MimeType};base64,{base64}" } }
             };
 
             var messages = new[]
@@ -373,7 +373,7 @@ public class LlmVisionService
                     var contentList = new List<object>
                     {
                         new { type = "text", text = fallbackUserPrompt },
-                        new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{base64}" } }
+                        new { type = "image_url", image_url = new { url = $"data:{imageStats.MimeType};base64,{base64}" } }
                     };
 
                     var messages = new[]
@@ -652,7 +652,7 @@ public class LlmVisionService
             var contentList = new List<object>
             {
                 new { type = "text", text = userPrompt },
-                new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{base64}" } }
+                new { type = "image_url", image_url = new { url = $"data:{stats.MimeType};base64,{base64}" } }
             };
 
             var messages = new[]
@@ -722,7 +722,9 @@ public class LlmVisionService
         {
             LlmDebugLogger.LogExecution($"ExtractSnippetText endpoint: {requestUrl} | model: {model} | vision: true | timeout: {timeoutSeconds}s");
 
-            long snippetMaxPixels = Math.Min(LlmImageProcessor.GetConfiguredVisionMaxPixels(), 1024L * 1024L);
+            // Snippets are only downscaled when they exceed the configured pixel budget;
+            // never cap below it, so small manual selections are sent at native size.
+            long snippetMaxPixels = LlmImageProcessor.GetConfiguredVisionMaxPixels();
             var (requestJson, stats) = BuildRequest(snippetMaxPixels, 95);
             string? result = await SendAsync(requestJson, stats, "primary");
             if (result != null)
@@ -1002,7 +1004,9 @@ public class LlmVisionService
             }
         };
 
-        long contextMaxPixels = Math.Min(LlmImageProcessor.GetConfiguredVisionMaxPixels(), 1024L * 1024L);
+        // The context image is only downscaled when it exceeds the configured pixel budget;
+        // never cap below it, so large source images keep more detail when the budget allows.
+        long contextMaxPixels = LlmImageProcessor.GetConfiguredVisionMaxPixels();
 
         (string Json, LlmImageStats Stats) BuildContextImageRequest(long maxPixels, int jpegQuality)
         {
@@ -1011,7 +1015,7 @@ public class LlmVisionService
             var contentList = new List<object>
             {
                 new { type = "text", text = userPrompt },
-                new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{base64}" } }
+                new { type = "image_url", image_url = new { url = $"data:{imageStats.MimeType};base64,{base64}" } }
             };
 
             var messages = new[]

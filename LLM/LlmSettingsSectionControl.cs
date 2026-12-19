@@ -15,6 +15,12 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
 {
     private static readonly string UseGeneralModelChoice = Localization.T("use_model_name");
 
+    // Accepted vision pixel-budget range in megapixels. The ceiling is high enough that
+    // ~50 MP photos can be sent without any resizing; the processor clamps the low end
+    // to 256x256 px on its own.
+    private const float MinVisionMaxMp = 0.25f;
+    private const float MaxVisionMaxMp = 100f;
+
     private readonly ToggleSwitch _llmEnabledChk, _llmBatchProcessingChk, _llmDebugLogChk;
     private readonly Dropdown _llmProviderDropdown;
     private readonly TextField _llmApiUrlBox, _llmChatApiUrlBox;
@@ -59,11 +65,14 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         _fetchModelsBtn = group.AddButton(
             string.Empty, string.Empty, Localization.T("fetch_models"), ButtonKind.Primary, FetchModels_Click);
 
-        _llmVisionMaxMpBox = group.AddText(Localization.T("vision_max_pixel_budget_mp"), string.Empty, string.Empty, "MP, e.g. 2");
+        _llmVisionMaxMpBox = group.AddText(
+            Localization.T("vision_max_pixel_budget_mp"),
+            Localization.T("vision_max_pixel_budget_mp_description"),
+            string.Empty, "MP, e.g. 2");
         _llmVisionMaxMpBox.ValueChanged += (_, _) =>
         {
             if (float.TryParse(_llmVisionMaxMpBox.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var mp)
-                && mp is >= 0.25f and <= 32f)
+                && mp is >= MinVisionMaxMp and <= MaxVisionMaxMp)
                 _llmVisionMaxMp = mp;
         };
 
@@ -99,7 +108,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             _llmOcrModelComboBox.Value = string.IsNullOrWhiteSpace(settings.OcrModelName)
                 ? UseGeneralModelChoice
                 : settings.OcrModelName;
-            _llmVisionMaxMp = (float)Math.Clamp((double)Math.Max(settings.LlmVisionMaxPixels, 256 * 256) / 1_000_000.0, 0.25, 32.0);
+            _llmVisionMaxMp = (float)Math.Clamp((double)Math.Max(settings.LlmVisionMaxPixels, 256 * 256) / 1_000_000.0, MinVisionMaxMp, MaxVisionMaxMp);
             _llmVisionMaxMpBox.Value = _llmVisionMaxMp.ToString(CultureInfo.InvariantCulture);
             _llmAgentMaxLoopsSlider.Value = Math.Clamp(settings.LlmAgentMaxLoops, 1, 100);
             _llmAgentContextTokensBox.Value = settings.LlmAgentContextTokens.ToString(CultureInfo.InvariantCulture);
@@ -131,7 +140,14 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             ? string.Empty
             : ocrModel ?? string.Empty;
         // max tokens / temperature are intentionally not exposed here — they're controlled by the selected server.
-        settings.LlmVisionMaxPixels = Math.Max(256 * 256, (int)Math.Round(_llmVisionMaxMp * 1_000_000.0));
+        // Save what the box actually shows: if the typed text parses, use it (clamped to the
+        // accepted range) instead of the last valid keystroke value, so an edit is never
+        // silently discarded in favor of a stale budget.
+        float visionMaxMp = _llmVisionMaxMp;
+        if (float.TryParse(_llmVisionMaxMpBox.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float typedMp)
+            && typedMp is > 0)
+            visionMaxMp = Math.Clamp(typedMp, MinVisionMaxMp, MaxVisionMaxMp);
+        settings.LlmVisionMaxPixels = Math.Max(256 * 256, (int)Math.Round(visionMaxMp * 1_000_000.0));
         settings.LlmAgentMaxLoops = _llmAgentMaxLoopsSlider.Value;
         // Both token fields fall back to their defaults when left blank or filled with garbage,
         // so a typo can never hand the agent a zero/negative context window.

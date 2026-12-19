@@ -853,7 +853,7 @@ public class LlmService
                         type = "image_url",
                         image_url = new
                         {
-                            url = $"data:image/jpeg;base64,{base64}"
+                            url = $"data:{stats.MimeType};base64,{base64}"
                         }
                     });
                 }

@@ -20,6 +20,22 @@ public struct LlmImageStats
     public int NewW;
     public int NewH;
     public long Bytes;
+    /// <summary>
+    /// MIME type of the prepared payload. Converted payloads are always image/jpeg; files
+    /// passed through untouched keep their source format (image/jpeg or image/png).
+    /// </summary>
+    public string MimeType;
+
+    public LlmImageStats()
+    {
+        Path = string.Empty;
+        OrigW = 0;
+        OrigH = 0;
+        NewW = 0;
+        NewH = 0;
+        Bytes = 0;
+        MimeType = "image/jpeg";
+    }
 }
 
 /// <summary>

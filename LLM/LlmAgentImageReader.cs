@@ -123,7 +123,7 @@ public class LlmAgentImageReader
                         content = (object)new List<object>
                         {
                             new { type = "text", text = BuildUserPrompt(question) },
-                            new { type = "image_url", image_url = new { url = $"data:image/jpeg;base64,{base64}" } }
+                            new { type = "image_url", image_url = new { url = $"data:{stats.MimeType};base64,{base64}" } }
                         }
                     }
                 },
