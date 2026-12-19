@@ -124,17 +124,28 @@ public partial class MainForm
 
             try
             {
+                List<string> addedPaths;
                 if (isCopy)
                 {
-                    await FileSystemService.ShellCopyAsync(paths, destination, _owner.Handle, renameOnCollision: true);
+                    addedPaths = await FileSystemService.ShellCopyAsync(paths, destination, _owner.Handle, renameOnCollision: true);
                 }
                 else
                 {
-                    await FileSystemService.ShellMoveAsync(paths, destination, _owner.Handle, renameOnCollision: true);
+                    addedPaths = await FileSystemService.ShellMoveAsync(paths, destination, _owner.Handle, renameOnCollision: true);
                     _owner._tabsController.ApplyMoveToCachedSnapshots(paths);
                 }
 
-                await _owner.RefreshCurrentAsync();
+                // Only bring the dropped items into view when they landed in
+                // the folder currently on screen; dropping onto a subfolder
+                // leaves the current view untouched.
+                bool droppedInCurrentFolder = string.Equals(
+                    Path.TrimEndingDirectorySeparator(destination),
+                    Path.TrimEndingDirectorySeparator(State.CurrentPath),
+                    StringComparison.OrdinalIgnoreCase);
+                if (droppedInCurrentFolder)
+                    await _owner.RefreshCurrentAsync(addedPaths);
+                else
+                    await _owner.RefreshCurrentAsync();
             }
             catch (Exception ex)
             {

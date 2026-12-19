@@ -656,7 +656,12 @@ public partial class MainForm
                 {
                     var position = CaptureStreamingListPosition();
                     finalSelectionPaths ??= position.SelectedPaths;
-                    if (!string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase))
+                    // An explicit selection (e.g. files just pasted into this
+                    // folder) takes precedence over restoring the pre-load top
+                    // row: restoring it would scroll the new items back out of
+                    // view immediately after BindItemsToListView selects them.
+                    if ((pathsToSelect == null || !pathsToSelect.Any()) &&
+                        !string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase))
                         finalTopPath = position.TopPath;
                 }
 
@@ -847,6 +852,7 @@ public partial class MainForm
     {
         var swBind = Stopwatch.StartNew();
         LogUiQueueDelayAsync(navTraceId, scope, "pre-bind");
+        bool tabTopRestoreApplied = false;
         _listView.BeginUpdate();
         try
         {
@@ -957,6 +963,7 @@ public partial class MainForm
                     {
                         _pendingTabTopRestorePath = null;
                         _pendingTabTopRestoreIndex = -1;
+                        tabTopRestoreApplied = true;
                     }
                 }
             }
@@ -967,6 +974,44 @@ public partial class MainForm
 
             // Run viewport normalization while redraw is still suspended to avoid visible jumps.
             NormalizeViewportAfterBind(navTraceId, scope);
+        }
+
+        // Re-reveal the first explicitly requested item once the update
+        // batch is fully closed. EnsureVisible during BeginUpdate can be
+        // discarded by the virtual ListView's viewport reset, which left
+        // pasted items selected but off-screen. Skip when a more specific
+        // viewport restore (tab top row / streaming top row) was applied:
+        // those deliberately keep the previous scroll position instead.
+        if (pathsToSelect is { Count: > 0 } revealPaths && !tabTopRestoreApplied && string.IsNullOrWhiteSpace(preferredTopPath))
+        {
+            var revealSnapshot = revealPaths.ToList();
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed || Disposing || _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+                        return;
+                    if (!string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    foreach (var revealPath in revealSnapshot)
+                    {
+                        int index = State.Items.FindIndex(x =>
+                            x.FullPath.Equals(revealPath, StringComparison.OrdinalIgnoreCase) ||
+                            x.Name.Equals(Path.GetFileName(revealPath), StringComparison.OrdinalIgnoreCase));
+                        if (index < 0)
+                            continue;
+                        if (IsTileView)
+                        {
+                            try { _tileViewController.MaterializeUpTo(index); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                            if (index >= _listView.Items.Count)
+                                return;
+                        }
+                        FocusAndAnchorListIndex(index);
+                        return;
+                    }
+                }));
+            }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Bind deferred reveal failed: {ex.Message}"); }
         }
 
         bool preserveAiPanelFocus = _llmChatPanel != null && _llmChatPanel.IsExpanded;
