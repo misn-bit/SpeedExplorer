@@ -13,6 +13,8 @@ namespace SpeedExplorer;
 /// </summary>
 internal static class ImageViewerOverlayTextWrapper
 {
+    private const int MinimumWrappedTailLength = 3;
+
     internal static List<string> Wrap(string text, float maxWidth, Func<string, float> measureLineWidth)
     {
         ArgumentNullException.ThrowIfNull(measureLineWidth);
@@ -166,7 +168,7 @@ internal static class ImageViewerOverlayTextWrapper
                 continue;
             }
 
-            if (!IsPlainWord(remaining) || !TrySplitPlainWord(remaining, maxWidth, measureLineWidth, out string prefix, out string suffix))
+            if (!IsSplittableWord(remaining) || !TrySplitLongWord(remaining, maxWidth, measureLineWidth, out string prefix, out string suffix))
                 return new List<string>();
 
             result.Add(prefix);
@@ -187,14 +189,17 @@ internal static class ImageViewerOverlayTextWrapper
                 continue;
 
             int breakAfterHyphen = i + 1;
-            if (Fits(text[..breakAfterHyphen], maxWidth, measureLineWidth))
+            if (Fits(text[..breakAfterHyphen], maxWidth, measureLineWidth) &&
+                CountWordCharacters(text[breakAfterHyphen..]) >= MinimumWrappedTailLength)
+            {
                 lastFittingBreak = breakAfterHyphen;
+            }
         }
 
         return lastFittingBreak;
     }
 
-    private static bool TrySplitPlainWord(
+    private static bool TrySplitLongWord(
         string text,
         float maxWidth,
         Func<string, float> measureLineWidth,
@@ -216,16 +221,40 @@ internal static class ImageViewerOverlayTextWrapper
                 splitAt = i + 1;
         }
 
-        if (splitAt == 0)
-            return false;
+        // The widest fitting split can leave a one- or two-letter suffix. Move
+        // the break earlier until the final fragment contains at least three
+        // letters/digits. Very short words are left intact by the caller rather
+        // than being split into an orphaned fragment.
+        for (int candidateSplit = splitAt; candidateSplit > 0; candidateSplit--)
+        {
+            // Do not create a double hyphen or leave a suffix starting with one.
+            if (elements[candidateSplit] == "-" || elements[candidateSplit - 1] == "-")
+                continue;
 
-        prefix = string.Concat(elements.Take(splitAt)) + "-";
-        suffix = string.Concat(elements.Skip(splitAt));
-        return true;
+            string candidatePrefix = string.Concat(elements.Take(candidateSplit)) + "-";
+            string candidateSuffix = string.Concat(elements.Skip(candidateSplit));
+            if (CountWordCharacters(candidateSuffix) < MinimumWrappedTailLength ||
+                !Fits(candidatePrefix, maxWidth, measureLineWidth))
+            {
+                continue;
+            }
+
+            prefix = candidatePrefix;
+            suffix = candidateSuffix;
+            return true;
+        }
+
+        return false;
     }
 
-    private static bool IsPlainWord(string token)
-        => token.Length >= 2 && token.All(char.IsLetterOrDigit) && !token.Any(IsCjkChar);
+    private static bool IsSplittableWord(string token)
+        => token.Length >= 2 &&
+            token.Any(char.IsLetterOrDigit) &&
+            token.All(ch => char.IsLetterOrDigit(ch) || ch == '-') &&
+            !token.Any(IsCjkChar);
+
+    private static int CountWordCharacters(string text)
+        => GetTextElements(text).Count(element => element.Any(char.IsLetterOrDigit));
 
     private static List<string> GetTextElements(string text)
     {

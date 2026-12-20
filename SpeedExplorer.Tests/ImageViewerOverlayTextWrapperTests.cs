@@ -68,6 +68,33 @@ public sealed class ImageViewerOverlayTextWrapperTests
     }
 
     [Fact]
+    public void Wrap_MovesSplitEarlierInsteadOfLeavingOneLetter()
+    {
+        List<string> lines = ImageViewerOverlayTextWrapper.Wrap(
+            "aaaW",
+            6,
+            line => line.Sum(ch => ch == 'W' ? 4 : 1));
+
+        Assert.Equal(new[] { "a-", "aaW" }, lines);
+    }
+
+    [Fact]
+    public void Wrap_DoesNotLeaveOneLetterAfterAnExistingHyphen()
+    {
+        List<string> lines = Wrap("text-a", 5);
+
+        Assert.Equal(new[] { "te-", "xt-a" }, lines);
+    }
+
+    [Fact]
+    public void Wrap_DoesNotLeaveTwoLettersAfterAnExistingHyphen()
+    {
+        List<string> lines = Wrap("abcdef-gh", 7);
+
+        Assert.Equal(new[] { "abcde-", "f-gh" }, lines);
+    }
+
+    [Fact]
     public void Wrap_KeepsCjkClosingPunctuationOnThePreviousLine()
     {
         List<string> lines = Wrap("你好，世界", 2);
