@@ -18,9 +18,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private void RefreshFrame()
         => _windowChromeController.RefreshFrame();
 
-    private void ApplyDarkMode()
-        => _windowChromeController.ApplyDarkMode();
-
     // Virtual Path Constants
     private const string ThisPcPath = "::ThisPC";
 
@@ -711,9 +708,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private void LoadDrives()
         => _startupNavigationController.LoadDrives();
 
-    private void DrawTags(Graphics g, Rectangle bounds, string? tagText, Color rowBackColor, bool isSelected)
-        => _listViewRenderController.DrawTags(g, bounds, tagText, rowBackColor, isSelected);
-
     private void LoadFolderSettings()
         => _startupNavigationController.LoadFolderSettings();
 
@@ -732,8 +726,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private void ShowProperties()
         => _shellActionsController.ShowProperties();
 
-    private void ShowSingleFileProperties(string path)
-        => _shellActionsController.ShowSingleFileProperties(path);
     private TextBox? _renameTextBox;
     private const int ColumnIndex_Tags = 6; // Index for Tags
     private const int ColumnIndex_DriveCapacity = 5; // Drive view Capacity bar column
@@ -748,7 +740,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private Color SidebarColor => ThemePalette.SidebarBackground;
     private Color ListBackColor => ThemePalette.ListBackground;
     private Color TitleBarColor => ThemePalette.TitleBarBackground;
-    private Color WindowBackgroundColor => ThemePalette.WindowBackground;
     private Color WindowBorderColor => ThemePalette.WindowBorder;
     private Color ControlBackColor => ThemePalette.ControlBackground;
     private Color ControlHoverColor => ThemePalette.ControlHoverBackground;
@@ -1062,12 +1053,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private void SwitchToTab(int index, bool force = false, bool saveCurrent = true, bool skipNavigation = false)
         => _tabsController.SwitchToTab(index, force, saveCurrent, skipNavigation);
 
-    private void SaveCurrentTabState() => _tabsController.SaveCurrentTabState();
-
-    private void LoadTabState(TabState tab) => _tabsController.LoadTabState(tab);
-
-    private string GetTabTitleForPath(string path) => _tabsController.GetTabTitleForPath(path);
-
     private void UpdateActiveTabTitle() => _tabsController.UpdateActiveTabTitle();
 
     private void ToggleMaximize()
@@ -1224,41 +1209,13 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private bool IsDriveItemsOnly()
         => _startupNavigationController.IsDriveItemsOnly();
 
-    private Bitmap CreateFolderIcon(int size)
-        => _startupIconController.CreateFolderIcon(size);
-
-    private Bitmap CreateFileIcon(int size)
-        => _startupIconController.CreateFileIcon(size);
-
-    private Bitmap CreateImageIcon(int size)
-        => _startupIconController.CreateImageIcon(size);
-
-    private Bitmap CreateDriveIcon(int size)
-        => _startupIconController.CreateDriveIcon(size);
-
-    private Bitmap CreateComputerIcon(int size)
-        => _startupIconController.CreateComputerIcon(size);
-
-    private Bitmap CreateUsbIcon(int size)
-        => _startupIconController.CreateUsbIcon(size);
-
     private Control CreateAddressBar() => _addressBarController.CreateAddressBar();
 
     private void EnableAddressEdit() => _addressBarController.EnableAddressEdit();
 
-    private void UpdateBreadcrumbs(string path) => _addressBarController.UpdateBreadcrumbs(path);
-
     private void ShowBreadcrumbs(string path) => _addressBarController.ShowBreadcrumbs(path);
 
     private void EnsureBreadcrumbView(string path) => _addressBarController.EnsureBreadcrumbView(path);
-
-    private void AddBreadcrumb(string text, string targetPath) => _addressBarController.AddBreadcrumb(text, targetPath);
-
-    private void AddSeparator() => _addressBarController.AddSeparator();
-
-    private void PerformSearch(string query) => _searchController.StartSearch(query);
-
-    private void ClearSearch() => _searchController.ClearSearch();
 
     private void NotifySearchScrollInteraction() => _searchController.NotifyScrollInteraction();
 
@@ -1268,32 +1225,7 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private void EnsureHeaderTail()
         => _listViewController.EnsureHeaderTail();
 
-
-    private static string GetTypeIndicator(FileItem item)
-    {
-        if (item.IsDirectory) return "📁 ";
-        
-        return item.Extension.ToLowerInvariant() switch
-        {
-            ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp" or ".ico" or ".tiff" or ".tif" => "🖼️ ",
-            ".mp4" or ".mkv" or ".avi" or ".mov" or ".wmv" or ".webm" => "🎬 ",
-            ".mp3" or ".wav" or ".flac" or ".ogg" or ".m4a" or ".aac" => "🎵 ",
-            ".txt" or ".md" or ".log" => "📝 ",
-            ".pdf" => "📕 ",
-            ".doc" or ".docx" => "📘 ",
-            ".xls" or ".xlsx" => "📗 ",
-            ".zip" or ".rar" or ".7z" or ".tar" or ".gz" => "📦 ",
-            ".exe" or ".msi" => "⚙️ ",
-            ".dll" => "🔧 ",
-            ".cs" or ".py" or ".js" or ".ts" or ".cpp" or ".c" or ".h" or ".java" => "💻 ",
-            ".html" or ".htm" or ".css" => "🌐 ",
-            ".json" or ".xml" or ".yaml" or ".yml" => "📋 ",
-            _ => "📄 "
-        };
-    }
-
     private static bool IsShellPath(string? path) => ShellNavigationController.IsShellPath(path);
-    private static bool IsShellIdPath(string? path) => ShellNavigationController.IsShellIdPath(path);
     private string GetShellDisplayName(string shellPath) => _shellNav.GetShellDisplayName(shellPath);
     internal string? GetShellParentPath(string shellPath) => _shellNav.GetShellParentPath(shellPath);
     private Task<List<FileItem>> GetShellItemsAsync(string shellPath, CancellationToken ct)
@@ -1317,9 +1249,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
     private void ListView_MouseUp(object? sender, MouseEventArgs e)
         => _listViewInteractionController.MouseUp(sender, e);
-
-    private ListViewItem BuildListViewItem(FileItem item, bool includeSubItems)
-        => _listViewInteractionController.BuildListViewItem(item, includeSubItems);
 
     private void PopulateTileItems() => _tileViewController.PopulateTileItems();
 

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 
 namespace SpeedExplorer;
@@ -43,33 +42,9 @@ public partial class ImageViewerForm
         return normalizedRect.Width > 0.0025f && normalizedRect.Height > 0.0025f;
     }
 
-    private static RectangleF RotateNormalizedRectCounterClockwise(RectangleF rect)
-        => ImageViewerOverlayGeometry.RotateCounterClockwise(rect);
-
     private static RectangleF UnrotateNormalizedRect(RectangleF rect, int clockwiseQuarterTurns)
         => ImageViewerOverlayGeometry.Unrotate(rect, clockwiseQuarterTurns);
 
     private static Rectangle NormalizeRectToPixels(RectangleF normalizedRect, Size imageSize)
         => ImageViewerOverlayGeometry.NormalizeToPixels(normalizedRect, imageSize);
-
-    private List<OverlayTextBlock> BuildPendingManualOverlayBlocks()
-    {
-        var blocks = new List<OverlayTextBlock>(_pendingManualOcrRegions.Count);
-        int sourceIndexBase = _overlayBlocks.Count;
-        for (int i = 0; i < _pendingManualOcrRegions.Count; i++)
-        {
-            blocks.Add(new OverlayTextBlock
-            {
-                SourceIndex = sourceIndexBase + i,
-                SourceText = "",
-                DisplayText = "Manual OCR",
-                NormalizedRect = _pendingManualOcrRegions[i].NormalizedRect,
-                NormalizedFontSize = 0f,
-                IsManualBox = true,
-                IsPendingManualBox = true
-            });
-        }
-        return blocks;
-    }
-
 }

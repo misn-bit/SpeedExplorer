@@ -14,9 +14,6 @@ public partial class MainForm
     private string? GetOpenInOtherTargetPath()
         => _openTargetController.GetOpenInOtherTargetPath();
 
-    private string? NormalizeOpenDirectoryPath(string path)
-        => _openTargetController.NormalizeOpenDirectoryPath(path);
-
     private void OpenInOtherTarget()
         => _openTargetController.OpenInOtherTarget();
 
@@ -28,9 +25,6 @@ public partial class MainForm
 
     private void StartRename()
         => _fileOperationsController.StartRename();
-
-    private void EndRename(bool commit)
-        => _fileOperationsController.EndRename(commit);
 
     private void CopySelected()
         => _fileOperationsController.CopySelected();
@@ -63,12 +57,6 @@ public partial class MainForm
         _tabsController.ApplyUndoRedoToCachedSnapshots(operation, undo: false);
         RequestWatcherRefresh();
     }
-
-    private void ShowStatusMessage(string msg)
-        => ShowFileOperationStatusMessage(msg);
-
-    private void PerformClipboardOperation(string[] paths, bool isCut)
-        => _fileOperationsController.PerformClipboardOperation(paths, isCut);
 
     private bool IsClipboardFileContentPresent()
         => _fileOperationsController.IsClipboardFileContentPresent();

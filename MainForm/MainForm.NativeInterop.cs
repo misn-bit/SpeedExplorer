@@ -72,7 +72,6 @@ public partial class MainForm
     [DllImport("user32.dll", EntryPoint = "SendMessage")]
     private static extern IntPtr SendMessagePtr(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
-    private const int SIF_ALL = 0x17;
     private const int SB_HORZ = 0;
     private const int SB_VERT = 1;
     private const int LVM_GETHEADER = 0x101F;

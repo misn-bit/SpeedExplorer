@@ -21,23 +21,6 @@ public partial class MainForm
             _owner = owner;
         }
 
-        public void CreateNewWinRarArchive()
-        {
-            if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
-
-            try
-            {
-                string name = _owner.GenerateUniqueName(State.CurrentPath, "New WinRAR Archive", ".rar");
-                string fullPath = Path.Combine(State.CurrentPath, name);
-                File.WriteAllBytes(fullPath, Array.Empty<byte>());
-                _owner.StartRenameAfterCreation(fullPath);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to create archive: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
         public void ExtractZipHere()
         {
             var paths = _owner.GetSelectedPaths();

@@ -524,24 +524,6 @@ public class LlmService
         throw new InvalidOperationException(lastError);
     }
 
-    private static async Task<List<LlmModelInfo>> TryGetModelsFromEndpointAsync(string url, bool assumeLoaded)
-    {
-        try
-        {
-            var response = await _httpClient.GetAsync(url);
-            if (!response.IsSuccessStatusCode)
-                return new List<LlmModelInfo>();
-
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            return ParseModelList(doc.RootElement, assumeLoaded);
-        }
-        catch
-        {
-            return new List<LlmModelInfo>();
-        }
-    }
-
     private static List<LlmModelInfo> ParseModelList(JsonElement root, bool assumeLoaded)
     {
         var models = new List<LlmModelInfo>();
@@ -805,12 +787,6 @@ public class LlmService
 
     public string LastAgentFinalResponse => AgentRunner.LastAgentFinalResponse;
     public LlmAgentRunReport? LastAgentRunReport => AgentRunner.LastAgentRunReport;
-
-    private static string ExtractAssistantContent(string responseString)
-    {
-        return LlmParsers.ExtractAssistantContentFromChatResponse(responseString);
-    }
-
 
     /// <summary>
     /// Sends a prompt to the LLM and returns the raw response content.

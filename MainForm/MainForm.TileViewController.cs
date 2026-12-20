@@ -13,11 +13,6 @@ public partial class MainForm
         _tileViewController.Toggle();
     }
 
-    private void ApplyTileView()
-    {
-        _tileViewController.Apply();
-    }
-
     private void UpdateTileViewMetrics()
     {
         _tileViewController.UpdateMetrics();

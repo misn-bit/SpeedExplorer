@@ -6,6 +6,38 @@ namespace SpeedExplorer.Tests;
 public sealed class ImageViewerImageLoaderTests
 {
     [Fact]
+    public void Load_MissingFileFails()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"SpeedExplorer.Tests-{Guid.NewGuid():N}.png");
+        Assert.Throws<FileNotFoundException>(() => ImageViewerImageLoader.Load(path, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Load_InvalidImageFails()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"SpeedExplorer.Tests-{Guid.NewGuid():N}.png");
+        try
+        {
+            File.WriteAllText(path, "not an image");
+            Assert.Throws<SixLabors.ImageSharp.UnknownImageFormatException>(
+                () => ImageViewerImageLoader.Load(path, CancellationToken.None));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Load_CancelledBeforeOpeningFile()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => ImageViewerImageLoader.Load(
+            Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), cancellation.Token));
+    }
+
+    [Fact]
     public void Load_StaticPngReturnsBitmapResult()
     {
         string path = Path.Combine(Path.GetTempPath(), $"SpeedExplorer.Tests-{Guid.NewGuid():N}.png");

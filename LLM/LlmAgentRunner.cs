@@ -36,7 +36,6 @@ namespace SpeedExplorer;
 /// </summary>
 public class LlmAgentRunner
 {
-    private readonly LlmModelManager _modelManager;
     private readonly LlmAgentImageReader _imageReader;
     private readonly Func<string, string, CancellationToken, Task<(bool Success, HttpStatusCode Status, string Body)>> _sendRequest;
 
@@ -74,7 +73,6 @@ public class LlmAgentRunner
     internal LlmAgentRunner(LlmModelManager modelManager,
         Func<string, string, CancellationToken, Task<(bool Success, HttpStatusCode Status, string Body)>> sendRequest)
     {
-        _modelManager = modelManager;
         _imageReader = new LlmAgentImageReader(modelManager);
         _sendRequest = sendRequest;
     }

@@ -21,7 +21,7 @@ public partial class ImageViewerForm : Form
     private int _animationFrameIndex;
     private long _animationFrameDeadlineMs;
     private CancellationTokenSource? _imageLoadCts;
-    private int _imageLoadRequestId;
+    private readonly LatestRequest _imageLoadRequests = new();
     
     private PictureBox _pictureBox = null!;
     private ContextMenuStrip _imageContextMenu = null!;
@@ -120,7 +120,6 @@ public partial class ImageViewerForm : Form
     private OverlayStyleDefaults? _currentImageOverlayDefaults;
     private bool _currentOverlayFromSavedCache;
     private bool _suppressSavedTranslationToggleEvent;
-    private bool _showSavedTranslationPreferred;
     private bool _manualOcrDrawMode;
     private bool _isDrawingManualOcrRegion;
     private bool _cornerCloseHover;

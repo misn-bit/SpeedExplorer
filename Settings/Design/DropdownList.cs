@@ -30,7 +30,6 @@ internal sealed class DropdownList : Control
     private readonly TextBox _searchBox;
     private string? _value;
     private string _empty = "";
-    private string _searchPlaceholder = "Search…";
     private int _hot = -1;
     private int _top;
     private int _contentTop;
@@ -93,7 +92,6 @@ internal sealed class DropdownList : Control
     {
         _value = value;
         _empty = emptyText;
-        _searchPlaceholder = searchPlaceholder;
         _searchBox.PlaceholderText = searchPlaceholder;
         _searchBox.Text = "";
         ApplySearchTheme();

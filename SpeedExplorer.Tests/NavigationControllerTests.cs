@@ -23,6 +23,43 @@ public sealed class NavigationControllerTests
     }
 
     [Fact]
+    public async Task RapidNavigationKeepsLatestPendingRequestAndClearsItAfterDequeue()
+    {
+        var controller = new NavigationController(new FakeNavigationHost());
+        controller.BeginNavigation();
+        Task idle = controller.WhenNavigationIdle;
+        controller.QueuePending("first", new List<string> { "first-item" }, backgroundRefresh: true);
+        controller.QueuePending("second", null);
+        controller.QueuePending("last", new List<string> { "last-item" }, backgroundRefresh: false);
+
+        Assert.False(idle.IsCompleted);
+        controller.EndNavigation();
+        await idle;
+
+        var pending = controller.DequeuePending();
+        Assert.Equal("last", pending.path);
+        Assert.Equal("last-item", Assert.Single(pending.selectPaths!));
+        Assert.False(pending.backgroundRefresh);
+        Assert.Equal((null, null, false), controller.DequeuePending());
+    }
+
+    [Fact]
+    public async Task SeparateNavigationCyclesHaveSeparateIdleTasks()
+    {
+        var controller = new NavigationController(new FakeNavigationHost());
+        controller.BeginNavigation();
+        Task first = controller.WhenNavigationIdle;
+        controller.EndNavigation();
+        await first;
+        controller.BeginNavigation();
+        Task second = controller.WhenNavigationIdle;
+        Assert.NotSame(first, second);
+        Assert.False(second.IsCompleted);
+        controller.EndNavigation();
+        await second;
+    }
+
+    [Fact]
     public void GoBack_MovesCurrentPathToForwardHistoryAndNavigatesToPreviousPath()
     {
         var host = new FakeNavigationHost { CurrentPath = @"C:\current" };

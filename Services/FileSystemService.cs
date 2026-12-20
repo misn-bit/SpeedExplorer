@@ -622,104 +622,53 @@ public class FileSystemService
     private const uint SHCNF_FLUSH = 0x1000;
 
     public static List<string> ShellCopy(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision = false, bool recordOperation = true)
+        => ExecuteCopyOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation).ReportedDestinations;
+
+    private static FileOperationResult ExecuteCopyOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation)
     {
-        return ExecuteCopyOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation).ResultingPaths;
-    }
+        var observation = FileOperationObservation.Capture(FileOperationKind.Copy, sourcePaths, destinationFolder);
+        var shell = ExecuteShellOp(FO_COPY, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
+        var result = observation.Complete(shell.ResultingPaths, shell.Succeeded, shell.Aborted, shell.ErrorCode);
+        var completed = result.Items.Where(item => item.State == FileItemOutcomeState.Completed).ToList();
 
-    private static ShellOperationResult ExecuteCopyOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation, bool onlyNewPaths = false)
-    {
-        // Shell file operations do not report skipped/overwritten items per file.
-        // Remember the destination contents before starting so undo can only
-        // remove paths that were absent before the copy.
-        HashSet<string>? existing = null;
-        try
+        if (recordOperation && completed.Count > 0)
         {
-            existing = new HashSet<string>(
-                Directory.EnumerateFileSystemEntries(destinationFolder).Select(Path.GetFullPath),
-                StringComparer.OrdinalIgnoreCase);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // If the destination cannot be inspected, do not record an undo.
-        }
-
-        var result = ExecuteShellOp(FO_COPY, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
-        var actualPaths = result.ResultingPaths;
-        var created = result.Succeeded && existing != null
-            ? FindNewCopyPaths(sourcePaths, actualPaths, existing)
-            : new List<(string Source, string Destination)>();
-
-        if (recordOperation && created.Count > 0)
-        {
-            var operations = created.Select(p => (FileOperation)new CopyOperation(
-                new[] { p.Source }, destinationFolder, new[] { p.Destination }, ownerHandle, renameOnCollision)).ToList();
+            var operations = completed.Select(item => (FileOperation)new CopyOperation(
+                new[] { item.SourcePath }, destinationFolder, new[] { item.DestinationPath! }, ownerHandle, renameOnCollision)).ToList();
             UndoRedoManager.Instance.RecordOperation(operations.Count == 1
                 ? operations[0] : new BatchOperation(operations, "Copy items"));
         }
 
-        foreach (var (source, destination) in created)
-            TagManager.Instance.CopyTags(source, destination);
+        foreach (var item in completed)
+            TagManager.Instance.CopyTags(item.SourcePath, item.DestinationPath!);
 
-        return onlyNewPaths
-            ? result with { ResultingPaths = created.Select(p => p.Destination).ToList() }
-            : result;
-    }
-
-    internal static List<(string Source, string Destination)> FindNewCopyPaths(
-        IReadOnlyList<string> sources, IReadOnlyList<string> destinations, HashSet<string> existing)
-    {
-        var created = new List<(string, string)>();
-        if (sources.Count != destinations.Count)
-            return created;
-
-        var uniqueDestinations = destinations.Select(Path.GetFullPath)
-            .GroupBy(p => p, StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() == 1)
-            .Select(g => g.Key)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < sources.Count; i++)
-        {
-            string destination = Path.GetFullPath(destinations[i]);
-            if (uniqueDestinations.Contains(destination) && !existing.Contains(destination) &&
-                (File.Exists(destination) || Directory.Exists(destination)))
-                created.Add((sources[i], destinations[i]));
-        }
-        return created;
+        return result;
     }
 
     internal static List<string> ShellCopyNewItems(string[] sources, string destinationFolder, IntPtr ownerHandle)
         => ExecuteCopyOperation(sources, destinationFolder, ownerHandle, renameOnCollision: true,
-            recordOperation: false, onlyNewPaths: true).ResultingPaths;
+            recordOperation: false).CompletedDestinations;
 
     public static List<string> ShellMove(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision = false, bool recordOperation = true)
-    {
-        return ExecuteMoveOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation).ResultingPaths;
-    }
+        => ExecuteMoveOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation).ReportedDestinations;
 
-    private static ShellOperationResult ExecuteMoveOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation)
+    private static FileOperationResult ExecuteMoveOperation(string[] sourcePaths, string destinationFolder, IntPtr ownerHandle, bool renameOnCollision, bool recordOperation)
     {
-        var result = ExecuteShellOp(FO_MOVE, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
-        var actualPaths = result.ResultingPaths;
-        
-        if (result.Succeeded && actualPaths.Count == sourcePaths.Length)
+        var observation = FileOperationObservation.Capture(FileOperationKind.Move, sourcePaths, destinationFolder);
+        var shell = ExecuteShellOp(FO_MOVE, sourcePaths, destinationFolder, ownerHandle, renameOnCollision);
+        var result = observation.Complete(shell.ResultingPaths, shell.Succeeded, shell.Aborted, shell.ErrorCode);
+        var operations = new List<FileOperation>();
+        foreach (var item in result.Items.Where(item => item.State is FileItemOutcomeState.Completed or FileItemOutcomeState.Replaced))
         {
-            var operations = new List<FileOperation>();
-            for (int i = 0; i < sourcePaths.Length; i++)
-            {
-                // A skipped item can still appear in the shell's inferred path list.
-                if (File.Exists(sourcePaths[i]) || Directory.Exists(sourcePaths[i]) ||
-                    (!File.Exists(actualPaths[i]) && !Directory.Exists(actualPaths[i])))
-                    continue;
-
-                try { TagManager.Instance.HandleRename(sourcePaths[i], actualPaths[i]); }
-                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                operations.Add(new MoveOperation(new[] { sourcePaths[i] }, destinationFolder,
-                    new[] { actualPaths[i] }, ownerHandle));
-            }
-            if (recordOperation && operations.Count > 0)
-                UndoRedoManager.Instance.RecordOperation(operations.Count == 1
-                    ? operations[0] : new BatchOperation(operations, "Move items"));
+            try { TagManager.Instance.HandleRename(item.SourcePath, item.DestinationPath!); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            if (item.State == FileItemOutcomeState.Completed)
+                operations.Add(new MoveOperation(new[] { item.SourcePath }, destinationFolder,
+                    new[] { item.DestinationPath! }, ownerHandle));
         }
+        if (recordOperation && operations.Count > 0)
+            UndoRedoManager.Instance.RecordOperation(operations.Count == 1
+                ? operations[0] : new BatchOperation(operations, "Move items"));
 
         return result;
     }
@@ -758,22 +707,17 @@ public class FileSystemService
         return ExecuteDeleteOperation(sourcePaths, ownerHandle, recordOperation, permanent).Succeeded;
     }
 
-    private static ShellOperationResult ExecuteDeleteOperation(string[] sourcePaths, IntPtr ownerHandle, bool recordOperation, bool permanent)
+    private static FileOperationResult ExecuteDeleteOperation(string[] sourcePaths, IntPtr ownerHandle, bool recordOperation, bool permanent)
     {
-        var result = ExecuteShellOp(FO_DELETE, sourcePaths, null, ownerHandle, false, permanent);
-        if (!result.Succeeded)
-            return result;
-
-        if (recordOperation)
+        var observation = FileOperationObservation.Capture(FileOperationKind.Delete, sourcePaths, null);
+        var shell = ExecuteShellOp(FO_DELETE, sourcePaths, null, ownerHandle, false, permanent);
+        var result = observation.Complete(Array.Empty<string>(), shell.Succeeded, shell.Aborted, shell.ErrorCode);
+        var completed = result.CompletedSources;
+        if (recordOperation && !permanent && completed.Count > 0)
         {
-            // If permanent, we can't really undo it easily (data loss), so ideally we shouldn't record it as an undoable op.
-            // However, the standard UndoRedoManager expects operations. 
-            // For now, if permanent, we skip recording because we can't undo it.
-            if (!permanent && sourcePaths.Length > 0)
-            {
-                var operation = new DeleteOperation(sourcePaths, ownerHandle);
-                UndoRedoManager.Instance.RecordOperation(operation);
-            }
+            var operations = completed.Select(path => (FileOperation)new DeleteOperation(new[] { path }, ownerHandle)).ToList();
+            UndoRedoManager.Instance.RecordOperation(operations.Count == 1
+                ? operations[0] : new BatchOperation(operations, "Delete items"));
         }
 
         return result;
@@ -784,12 +728,9 @@ public class FileSystemService
         return RunShellOperationAsync(() =>
         {
             var result = ExecuteCopyOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation);
-            if (result.Aborted)
-                return result.ResultingPaths;
-
-            if (sourcePaths.Length > 0 && result.ResultingPaths.Count != sourcePaths.Length)
+            if (!result.Succeeded && !result.Aborted)
                 throw new IOException($"The copy operation did not complete successfully (shell error {result.ErrorCode}).");
-            return result.ResultingPaths;
+            return result.ReportedDestinations;
         }, IntPtr.Zero);
     }
 
@@ -798,12 +739,9 @@ public class FileSystemService
         return RunShellOperationAsync(() =>
         {
             var result = ExecuteMoveOperation(sourcePaths, destinationFolder, ownerHandle, renameOnCollision, recordOperation);
-            if (result.Aborted)
-                return result.ResultingPaths;
-
-            if (sourcePaths.Length > 0 && result.ResultingPaths.Count != sourcePaths.Length)
+            if (!result.Succeeded && !result.Aborted)
                 throw new IOException($"The move operation did not complete successfully (shell error {result.ErrorCode}).");
-            return result.ResultingPaths;
+            return result.ReportedDestinations;
         }, IntPtr.Zero);
     }
 
@@ -960,12 +898,6 @@ public class FileSystemService
         return UndoRedoManager.Instance.Redo();
     }
 
-    // Diagnostic method - can be removed later
-    public static void ShellUndo()
-    {
-        // No-op
-    }
-
     /// <summary>
     /// Executes shell operation and returns list of actual destination paths
     /// </summary>
@@ -1026,53 +958,38 @@ public class FileSystemService
             resultCode = result;
             wasAborted = op.fAnyOperationsAborted;
             
-            // If success (0), notify the system to refresh caches
-            if (result == 0 && !op.fAnyOperationsAborted)
-            {
+            if (result == 0 && !wasAborted)
                 SHChangeNotify(SHCNE_ALLEVENTS, SHCNF_FLUSH, IntPtr.Zero, IntPtr.Zero);
 
-                // Check for renames
-                if (op.hNameMappings != IntPtr.Zero)
+            // The shell may provide mappings even when a batch was interrupted.
+            if (op.hNameMappings != IntPtr.Zero)
+            {
+                try
                 {
-                    try 
+                    int numMappings = Marshal.ReadInt32(op.hNameMappings);
+                    IntPtr arrayPtr = Marshal.ReadIntPtr(op.hNameMappings, IntPtr.Size);
+                    var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < numMappings; i++)
                     {
-                        int numMappings = Marshal.ReadInt32(op.hNameMappings);
-                        IntPtr arrayPtr = Marshal.ReadIntPtr(op.hNameMappings, IntPtr.Size); 
-                        
-                        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                        for (int i = 0; i < numMappings; i++)
-                        {
-                            IntPtr itemPtr = IntPtr.Add(arrayPtr, i * Marshal.SizeOf(typeof(SHNAMEMAPPING)));
-                            SHNAMEMAPPING mapping = Marshal.PtrToStructure<SHNAMEMAPPING>(itemPtr);
-                            
-                            var oldPath = Marshal.PtrToStringUni(mapping.pszOldPath, mapping.cchOldPath);
-                            var newPath = Marshal.PtrToStringUni(mapping.pszNewPath, mapping.cchNewPath);
-
-                            if (!string.IsNullOrEmpty(oldPath) && !string.IsNullOrEmpty(newPath))
-                                map[oldPath] = newPath;
-                        }
-
-                        // Update resultingPaths based on map
-                        for (int i = 0; i < sourcePaths.Length; i++)
-                        {
-                            if (map.TryGetValue(sourcePaths[i], out var actualNewPath) &&
-                                !string.IsNullOrEmpty(actualNewPath))
-                            {
-                                resultingPaths[i] = actualNewPath;
-                            }
-                        }
+                        IntPtr itemPtr = IntPtr.Add(arrayPtr, i * Marshal.SizeOf(typeof(SHNAMEMAPPING)));
+                        SHNAMEMAPPING mapping = Marshal.PtrToStructure<SHNAMEMAPPING>(itemPtr);
+                        var oldPath = Marshal.PtrToStringUni(mapping.pszOldPath, mapping.cchOldPath);
+                        var newPath = Marshal.PtrToStringUni(mapping.pszNewPath, mapping.cchNewPath);
+                        if (!string.IsNullOrEmpty(oldPath) && !string.IsNullOrEmpty(newPath))
+                            map[oldPath] = newPath;
                     }
-                    finally
+
+                    for (int i = 0; i < resultingPaths.Count; i++)
                     {
-                        SHFreeNameMappings(op.hNameMappings);
+                        if (map.TryGetValue(sourcePaths[i], out var actualNewPath) ||
+                            map.TryGetValue(resultingPaths[i], out actualNewPath))
+                            resultingPaths[i] = actualNewPath;
                     }
                 }
-            }
-            else
-            {
-                // If failed or aborted, return empty to avoid recording partial ops
-                resultingPaths.Clear();
+                finally
+                {
+                    SHFreeNameMappings(op.hNameMappings);
+                }
             }
         }
         finally

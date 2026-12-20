@@ -5,8 +5,6 @@ namespace SpeedExplorer;
 
 public partial class MainForm
 {
-    private void CreateNewWinRarArchive() => _archiveController.CreateNewWinRarArchive();
-
     private static bool IsZipFilePath(string? path)
     {
         return !string.IsNullOrEmpty(path) &&

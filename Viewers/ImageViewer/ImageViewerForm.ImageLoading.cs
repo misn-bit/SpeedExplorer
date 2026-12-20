@@ -18,7 +18,7 @@ public partial class ImageViewerForm
 
         var loadCts = new CancellationTokenSource();
         _imageLoadCts = loadCts;
-        int requestId = ++_imageLoadRequestId;
+        int requestId = _imageLoadRequests.Start();
         string path = _imagePaths[_currentIndex];
 
         CancelOverlayDrag(invalidate: false);
@@ -111,7 +111,7 @@ public partial class ImageViewerForm
     private bool IsCurrentImageLoad(string path, int requestId)
         => !IsDisposed &&
            !Disposing &&
-           requestId == _imageLoadRequestId &&
+           _imageLoadRequests.IsCurrent(requestId) &&
            string.Equals(GetCurrentImagePath(), path, StringComparison.OrdinalIgnoreCase);
 
     private static void DisposeLoadedImage(ImageViewerImageLoadResult? loadedImage)

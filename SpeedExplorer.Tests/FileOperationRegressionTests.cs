@@ -143,21 +143,6 @@ public sealed class FileOperationRegressionTests : IDisposable
     }
 
     [Fact]
-    public void CopyCandidatesExcludeExistingAndAmbiguousDestinations()
-    {
-        string old = Path.Combine(_root, "old.txt");
-        string fresh = Path.Combine(_root, "fresh.txt");
-        string duplicate = Path.Combine(_root, "duplicate.txt");
-        File.WriteAllText(old, "before");
-        var existing = Directory.EnumerateFileSystemEntries(_root).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        File.WriteAllText(fresh, "new");
-        File.WriteAllText(duplicate, "new");
-        var candidates = FileSystemService.FindNewCopyPaths(
-            new[] { "a", "b", "c", "d" }, new[] { old, fresh, duplicate, duplicate }, existing);
-        Assert.Equal(("b", fresh), Assert.Single(candidates));
-    }
-
-    [Fact]
     public async Task SearchCancellationAfterPublishingIsObserved()
     {
         for (int i = 0; i < 100; i++)

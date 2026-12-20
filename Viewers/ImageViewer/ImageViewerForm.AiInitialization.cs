@@ -273,7 +273,6 @@ public partial class ImageViewerForm
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), 0, 0)
         };
-        _showSavedTranslationPreferred = _showSavedTranslationCheck.Checked;
         _aiSavedToggleRow.Controls.Add(_showSavedOcrCheck);
         _aiSavedToggleRow.Controls.Add(_showSavedTranslationCheck);
 

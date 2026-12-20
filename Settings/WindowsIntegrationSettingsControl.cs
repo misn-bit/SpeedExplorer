@@ -17,7 +17,6 @@ internal sealed class WindowsIntegrationSettingsControl : SettingsPage
     public event Action<bool>? DefaultFileManagerRequested;
     public event Action<bool>? ImageViewerAssociationRequested;
 
-    private int Scale(int pixels) => (int)(pixels * (DeviceDpi / 96.0));
 
     public WindowsIntegrationSettingsControl() : base(Localization.T("windows_integration_tab"))
     {

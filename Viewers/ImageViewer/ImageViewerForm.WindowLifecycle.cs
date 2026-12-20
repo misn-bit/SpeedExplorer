@@ -190,7 +190,7 @@ public partial class ImageViewerForm
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        _imageLoadRequestId++;
+        _imageLoadRequests.Invalidate();
         try { _imageLoadCts?.Cancel(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
         _imageLoadCts = null;
         ClearAnimationState();

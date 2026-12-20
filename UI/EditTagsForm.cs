@@ -20,7 +20,6 @@ public class EditTagsForm : Form
 
     private int Scale(int pixels) => (int)(pixels * (this.DeviceDpi / 96.0));
     private int Unscale(int pixels) => (int)Math.Round(pixels * (96.0 / this.DeviceDpi));
-    private Padding Scale(Padding p) => new Padding(Scale(p.Left), Scale(p.Top), Scale(p.Right), Scale(p.Bottom));
 
     public EditTagsForm(string currentTags)
     {

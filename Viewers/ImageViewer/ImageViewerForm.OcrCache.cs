@@ -285,7 +285,6 @@ public partial class ImageViewerForm
     {
         if (updatePreference)
         {
-            _showSavedTranslationPreferred = value;
             _settings.ImageViewerShowSavedTranslation = value;
             _settings.Save();
         }
@@ -328,7 +327,6 @@ public partial class ImageViewerForm
     {
         if (!_suppressSavedTranslationToggleEvent)
         {
-            _showSavedTranslationPreferred = _showSavedTranslationCheck.Checked;
             _settings.ImageViewerShowSavedTranslation = _showSavedTranslationCheck.Checked;
             _settings.Save();
         }

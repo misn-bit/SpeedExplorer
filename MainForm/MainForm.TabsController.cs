@@ -11,7 +11,7 @@ namespace SpeedExplorer;
 
 public partial class MainForm
 {
-    private sealed class TabsController
+    private sealed partial class TabsController
     {
         private readonly MainForm _owner;
         private BrowserState State => _owner.State;
@@ -29,7 +29,7 @@ public partial class MainForm
 
         private Button? _addTabButton;
         private Button? _tabOverflowButton;
-        private int _tabLoadRequestId;
+        private readonly LatestRequest _tabLoadRequests = new();
         private CancellationTokenSource? _cacheValidationCancellation;
         private string? _pendingSearchRestoreTabId;
 
@@ -297,7 +297,7 @@ public partial class MainForm
             }
             _cacheValidationCancellation?.Cancel();
             _cacheValidationCancellation = null;
-            _tabLoadRequestId++;
+            _tabLoadRequests.Invalidate();
             _owner._searchController.DetachForTabSwitch();
             _activeTabIndex = index;
 
@@ -347,7 +347,7 @@ public partial class MainForm
 
         public void LoadTabState(TabState tab)
         {
-            int requestId = ++_tabLoadRequestId;
+            int requestId = _tabLoadRequests.Start();
             _ = LoadTabStateAsync(tab, requestId);
         }
 
@@ -358,10 +358,10 @@ public partial class MainForm
             while (_owner._nav.IsNavigating)
             {
                 await _owner._nav.WhenNavigationIdle;
-                if (requestId != _tabLoadRequestId)
+                if (!_tabLoadRequests.IsCurrent(requestId))
                     return;
             }
-            if (requestId != _tabLoadRequestId)
+            if (!_tabLoadRequests.IsCurrent(requestId))
                 return;
 
             string requestedPath = tab.CurrentPath;
@@ -419,7 +419,7 @@ public partial class MainForm
             }
             finally
             {
-                if (requestId == _tabLoadRequestId)
+                if (_tabLoadRequests.IsCurrent(requestId))
                 {
                     _owner._suppressHistoryUpdate = false;
                     _owner._pendingTabTopRestorePath = null;
@@ -427,7 +427,7 @@ public partial class MainForm
                 }
             }
 
-            if (requestId != _tabLoadRequestId)
+            if (!_tabLoadRequests.IsCurrent(requestId))
                 return;
             if (_activeTabIndex < 0 || _activeTabIndex >= _tabs.Count)
                 return;
@@ -480,99 +480,6 @@ public partial class MainForm
                 _owner.LogListViewState("TAB", $"load-end req={requestId}");
             }));
         }
-
-        private void StartCacheValidation(TabState tab, int requestId)
-        {
-            var cancellation = new CancellationTokenSource();
-            _cacheValidationCancellation = cancellation;
-            _owner.ObserveTask(ValidateCachedTabAsync(tab, requestId, cancellation), "TabsController.ValidateCache");
-        }
-
-        private async Task ValidateCachedTabAsync(TabState tab, int requestId, CancellationTokenSource cancellation)
-        {
-            var token = cancellation.Token;
-            string path = tab.CurrentPath;
-            bool search = tab.IsSearchMode;
-            var snapshot = State.AllItems;
-            var visibleSnapshot = State.Items;
-            try
-            {
-                // Avoid starting disk work when the user is cycling through tabs.
-                await Task.Delay(search ? 1500 : 750, token);
-                if (!IsActiveSnapshot(tab, requestId, path, snapshot, search))
-                    return;
-
-                List<FileItem>? fresh;
-                if (search)
-                {
-                    fresh = await _owner._searchController.GetRefreshedCachedResultsAsync(token);
-                    if (fresh == null || !ReferenceEquals(State.Items, visibleSnapshot))
-                        return;
-                }
-                else
-                {
-                    bool current = await Task.Run(() => TabSnapshotValidator.IsCurrent(path, snapshot, token), token);
-                    if (current || token.IsCancellationRequested || !IsActiveSnapshot(tab, requestId, path, snapshot, false))
-                        return;
-                    fresh = await FileSystemService.GetFilesAsync(path, token);
-                }
-
-                while (!token.IsCancellationRequested && IsActiveSnapshot(tab, requestId, path, snapshot, search))
-                {
-                    var column = State.SortColumn;
-                    var direction = State.SortDirection;
-                    bool taggedOnTop = State.TaggedFilesOnTop;
-                    var sorted = await Task.Run(() =>
-                    {
-                        token.ThrowIfCancellationRequested();
-                        FileSystemService.SortItems(fresh, column, direction, taggedOnTop);
-                        return new List<FileItem>(fresh);
-                    }, token);
-
-                    if (token.IsCancellationRequested || !IsActiveSnapshot(tab, requestId, path, snapshot, search))
-                        return;
-                    if (column != State.SortColumn || direction != State.SortDirection || taggedOnTop != State.TaggedFilesOnTop)
-                        continue;
-                    if (search && !_owner._searchController.TryReplaceCachedResults(visibleSnapshot, sorted))
-                        return;
-
-                    var position = _owner.CaptureStreamingListPosition();
-                    int topIndex = position.TopPath == null ? -1 : sorted.FindIndex(item =>
-                        string.Equals(item.FullPath, position.TopPath, StringComparison.OrdinalIgnoreCase));
-                    if (!search)
-                    {
-                        State.AllItems = fresh;
-                        tab.CachedAllItems = fresh;
-                    }
-                    State.Items = sorted;
-                    tab.CachedItems = sorted;
-                    RestoreListViewSnapshot(path, position.SelectedPaths, topIndex,
-                        focusList: false, selectDefault: false);
-                    _owner._listView.Invalidate();
-                    return;
-                }
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                System.Diagnostics.Debug.WriteLine(ex);
-            }
-            finally
-            {
-                if (ReferenceEquals(_cacheValidationCancellation, cancellation))
-                    _cacheValidationCancellation = null;
-                cancellation.Dispose();
-            }
-        }
-
-        private bool IsActiveSnapshot(TabState tab, int requestId, string path, List<FileItem> snapshot, bool search)
-            => !_owner.IsDisposed && !_owner.Disposing &&
-               requestId == _tabLoadRequestId && _activeTabIndex >= 0 && _activeTabIndex < _tabs.Count &&
-               ReferenceEquals(_tabs[_activeTabIndex], tab) &&
-               string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase) &&
-               ReferenceEquals(State.AllItems, snapshot) && _owner.IsSearchMode == search;
 
         private void RestoreCachedTabState(
             TabState tab,
@@ -841,87 +748,6 @@ public partial class MainForm
                 _owner._sidebar.SelectedNode = sidebarTarget;
         }
 
-        private void StartBackgroundTabPreload(TabState tab)
-        {
-            if (tab == null)
-                return;
-            if (tab.IsPreloading)
-                return;
-            if (tab.IsSearchMode || tab.IsShellMode)
-                return;
-            if (string.IsNullOrWhiteSpace(tab.CurrentPath) || tab.CurrentPath == ThisPcPath)
-                return;
-            if (tab.HasCachedSnapshot &&
-                string.Equals(tab.CachedPath, tab.CurrentPath, StringComparison.OrdinalIgnoreCase) &&
-                tab.CachedItems != null &&
-                tab.CachedAllItems != null)
-                return;
-            if (!Directory.Exists(tab.CurrentPath))
-                return;
-
-            tab.IsPreloading = true;
-            int preloadVersion = unchecked(tab.PreloadVersion + 1);
-            tab.PreloadVersion = preloadVersion;
-            _owner.ObserveTask(PreloadTabSnapshotAsync(tab, preloadVersion), $"TabsController.Preload/{tab.CurrentPath}");
-        }
-
-        private async Task PreloadTabSnapshotAsync(TabState tab, int preloadVersion)
-        {
-            string path = tab.CurrentPath;
-            try
-            {
-                var allItems = await FileSystemService.GetFilesAsync(path, CancellationToken.None);
-                await Task.Run(() => FileSystemService.SortItems(allItems, tab.SortColumn, tab.SortDirection, tab.TaggedFilesOnTop));
-                var items = new List<FileItem>(allItems);
-
-                if (_owner.IsDisposed || _owner.Disposing)
-                    return;
-
-                try
-                {
-                    _owner.BeginInvoke((Action)(() =>
-                    {
-                        if (_owner.IsDisposed || _owner.Disposing)
-                            return;
-                        if (!_tabs.Contains(tab))
-                            return;
-                        if (tab.PreloadVersion != preloadVersion)
-                            return;
-                        if (!string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
-                            return;
-
-                        tab.CachedPath = path;
-                        tab.CachedAllItems = allItems;
-                        tab.CachedItems = items;
-                        tab.HasCachedSnapshot = true;
-                        tab.IsPreloading = false;
-                    }));
-                }
-                catch (InvalidOperationException)
-                {
-                    if (_tabs.Contains(tab) &&
-                        tab.PreloadVersion == preloadVersion &&
-                        string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
-                    {
-                        tab.CachedPath = path;
-                        tab.CachedAllItems = allItems;
-                        tab.CachedItems = items;
-                        tab.HasCachedSnapshot = true;
-                        tab.IsPreloading = false;
-                    }
-                }
-            }
-            catch (Exception __ex)
-            {
-                System.Diagnostics.Debug.WriteLine(__ex);
-                if (_tabs.Contains(tab) &&
-                    tab.PreloadVersion == preloadVersion)
-                {
-                    tab.IsPreloading = false;
-                }
-            }
-        }
-
         public void UpdateActiveTabTitle()
         {
             if (_activeTabIndex < 0 || _activeTabIndex >= _tabs.Count) return;
@@ -947,7 +773,7 @@ public partial class MainForm
             if (_pendingSearchRestoreTabId == null)
                 return;
 
-            _tabLoadRequestId++;
+            _tabLoadRequests.Invalidate();
             _pendingSearchRestoreTabId = null;
         }
 
@@ -966,9 +792,6 @@ public partial class MainForm
             tab.Title = GetTabTitleForPath(currentPath, tab.IsSearchMode);
             UpdateTabStripVisuals();
         }
-
-        public string GetTabTitleForPath(string path)
-            => GetTabTitleForPath(path, false);
 
         public string GetTabTitleForPath(string path, bool isSearchMode)
         {
@@ -1075,596 +898,5 @@ public partial class MainForm
             }
         }
 
-        public void SyncPathSnapshot(string path, List<FileItem> items, List<FileItem> allItems)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-                return;
-            if (items == null || allItems == null)
-                return;
-
-            for (int i = 0; i < _tabs.Count; i++)
-            {
-                var tab = _tabs[i];
-                if (tab.IsSearchMode)
-                    continue;
-                if (!string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                tab.CachedPath = path;
-                tab.CachedAllItems = new List<FileItem>(allItems);
-                tab.HasCachedSnapshot = true;
-
-                if (tab.SortColumn == State.SortColumn &&
-                    tab.SortDirection == State.SortDirection &&
-                    tab.TaggedFilesOnTop == State.TaggedFilesOnTop)
-                {
-                    tab.CachedItems = new List<FileItem>(items);
-                    continue;
-                }
-
-                var sorted = new List<FileItem>(tab.CachedAllItems);
-                FileSystemService.SortItems(sorted, tab.SortColumn, tab.SortDirection, tab.TaggedFilesOnTop);
-                tab.CachedItems = sorted;
-            }
-        }
-
-        public void ApplyMoveToCachedSnapshots(IEnumerable<string> sourcePaths, IEnumerable<string>? destinationPaths = null)
-        {
-            if (sourcePaths == null)
-                return;
-
-            ApplyCachedPathDelta(sourcePaths, destinationPaths ?? Array.Empty<string>());
-        }
-
-        public void ApplyUndoRedoToCachedSnapshots(FileOperation operation, bool undo)
-        {
-            switch (operation)
-            {
-                case MoveOperation move:
-                    ApplyCachedPathDelta(
-                        undo ? move.DestinationPaths : move.SourcePaths,
-                        undo ? move.SourcePaths : move.DestinationPaths);
-                    break;
-
-                case CopyOperation copy:
-                    ApplyCachedPathDelta(
-                        undo ? copy.CreatedPaths : Array.Empty<string>(),
-                        undo ? Array.Empty<string>() : copy.CreatedPaths);
-                    break;
-
-                case DeleteOperation delete:
-                    ApplyCachedPathDelta(
-                        undo ? Array.Empty<string>() : delete.DeletedPaths,
-                        undo ? delete.DeletedPaths : Array.Empty<string>());
-                    break;
-
-                case RenameOperation rename:
-                    string oldPath = Path.Combine(rename.Directory, rename.OldName);
-                    string newPath = Path.Combine(rename.Directory, rename.NewName);
-                    ApplyCachedPathDelta(
-                        undo ? new[] { newPath } : new[] { oldPath },
-                        undo ? new[] { oldPath } : new[] { newPath });
-                    break;
-
-                case BatchOperation batch:
-                    var operations = undo ? batch.Operations.AsEnumerable().Reverse() : batch.Operations;
-                    foreach (var child in operations)
-                        ApplyUndoRedoToCachedSnapshots(child, undo);
-                    break;
-            }
-        }
-
-        private void ApplyCachedPathDelta(IEnumerable<string> removedPaths, IEnumerable<string> addedPaths)
-        {
-            var removed = removedPaths
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(NormalizePathForComparison)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var added = addedPaths
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(NormalizePathForComparison)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            if (removed.Count == 0 && added.Count == 0)
-                return;
-
-            var affectedPaths = removed.Concat(added).ToList();
-            var affectedDirectories = affectedPaths
-                .Select(path =>
-                {
-                    try { return Path.GetDirectoryName(path); }
-                    catch { return null; }
-                })
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(path => Path.TrimEndingDirectorySeparator(path!))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var tab in _tabs)
-            {
-                if (!tab.HasCachedSnapshot ||
-                    string.IsNullOrWhiteSpace(tab.CachedPath) ||
-                    tab.CachedAllItems == null ||
-                    tab.CachedItems == null)
-                    continue;
-
-                var cachedPath = Path.TrimEndingDirectorySeparator(tab.CachedPath);
-                if (!affectedDirectories.Contains(cachedPath))
-                    continue;
-
-                tab.CachedAllItems = tab.CachedAllItems
-                    .Where(item => !removed.Contains(NormalizePathForComparison(item.FullPath)))
-                    .ToList();
-
-                bool addedAllItems = true;
-                foreach (var path in added)
-                {
-                    if (!string.Equals(
-                            Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(path) ?? string.Empty),
-                            cachedPath,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    if (tab.CachedAllItems.Any(item =>
-                            string.Equals(NormalizePathForComparison(item.FullPath), path, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        continue;
-                    }
-
-                    if (!TryCreateCachedFileItem(path, out var item))
-                    {
-                        addedAllItems = false;
-                        continue;
-                    }
-
-                    tab.CachedAllItems.Add(item);
-                }
-
-                if (!addedAllItems)
-                {
-                    tab.HasCachedSnapshot = false;
-                    continue;
-                }
-
-                var sorted = new List<FileItem>(tab.CachedAllItems);
-                FileSystemService.SortItems(sorted, tab.SortColumn, tab.SortDirection, tab.TaggedFilesOnTop);
-                tab.CachedItems = sorted;
-            }
-        }
-
-        private static bool TryCreateCachedFileItem(string fullPath, out FileItem item)
-        {
-            item = new FileItem();
-            try
-            {
-                if (Directory.Exists(fullPath))
-                {
-                    var directory = new DirectoryInfo(fullPath);
-                    item = new FileItem
-                    {
-                        FullPath = directory.FullName,
-                        Name = directory.Name,
-                        IsDirectory = true,
-                        Size = 0,
-                        DateModified = directory.LastWriteTime,
-                        DateCreated = directory.CreationTime,
-                        Extension = string.Empty
-                    };
-                    return true;
-                }
-
-                if (File.Exists(fullPath))
-                {
-                    var file = new FileInfo(fullPath);
-                    item = new FileItem
-                    {
-                        FullPath = file.FullName,
-                        Name = file.Name,
-                        IsDirectory = false,
-                        Size = file.Length,
-                        DateModified = file.LastWriteTime,
-                        DateCreated = file.CreationTime,
-                        Extension = file.Extension
-                    };
-                    return true;
-                }
-            }
-            catch (Exception __ex)
-            {
-                System.Diagnostics.Debug.WriteLine(__ex);
-            }
-
-            return false;
-        }
-
-        private static string NormalizePathForComparison(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-                return string.Empty;
-
-            try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
-            catch { return Path.TrimEndingDirectorySeparator(path); }
-        }
-
-        private void RebuildTabStrip()
-        {
-            if (_tabStrip == null) return;
-            _tabStrip.SuspendLayout();
-            foreach (var panel in _tabPanelsById.Values)
-                panel.Dispose();
-            _tabStrip.Controls.Clear();
-            _tabPanelsById.Clear();
-
-            int tabWidth = GetTabPanelWidth();
-            GetVisibleTabRange(out int startIndex, out int visibleCount);
-            int endIndex = Math.Min(_tabs.Count, startIndex + visibleCount);
-
-            for (int i = startIndex; i < endIndex; i++)
-            {
-                var tab = _tabs[i];
-                var isActive = i == _activeTabIndex;
-
-                var tabPanel = new Panel
-                {
-                    Height = _owner.Scale(LogicalTabHeight),
-                    Width = tabWidth,
-                    Margin = _owner.Scale(new Padding(i == startIndex ? 0 : 1, 1, 0, 0)),
-                    BackColor = isActive ? _owner.ActiveTabBackColor : _owner.InactiveTabBackColor
-                };
-                tabPanel.Tag = tab.Id;
-                EnableDoubleBuffering(tabPanel);
-
-                var title = new Label
-                {
-                    Text = GetDisplayedTabTitle(tab),
-                    ForeColor = _owner.ForeColor_Dark,
-                    AutoEllipsis = true,
-                    Font = new Font("Segoe UI Semibold", 10),
-                    Location = new Point(_owner.Scale(10), _owner.Scale(3)),
-                    Size = new Size(Math.Max(_owner.Scale(40), tabPanel.Width - _owner.Scale(40)), _owner.Scale(20)),
-                    Cursor = Cursors.Hand
-                };
-                title.Tag = "title";
-
-                var close = new Label
-                {
-                    Text = "×",
-                    ForeColor = _owner.SecondaryForeColor,
-                    AutoSize = false,
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    Font = new Font("Segoe UI Symbol", 11, FontStyle.Bold),
-                    Size = new Size(_owner.Scale(20), _owner.Scale(20)),
-                    Location = new Point(tabPanel.Width - _owner.Scale(25), _owner.Scale(3)),
-                    Cursor = Cursors.Hand
-                };
-
-                int tabIndex = i;
-                title.Click += (s, e) => SwitchToTab(tabIndex);
-                tabPanel.Click += (s, e) => SwitchToTab(tabIndex);
-                close.Click += (s, e) => CloseTab(tabIndex);
-
-                tabPanel.MouseDown += (s, e) => Tab_MouseDown(s, e, tab.Id);
-                title.MouseDown += (s, e) => Tab_MouseDown(tabPanel, e, tab.Id);
-                close.MouseDown += (s, e) => Tab_MouseDown(tabPanel, e, tab.Id);
-                tabPanel.MouseMove += Tab_MouseMove;
-                title.MouseMove += Tab_MouseMove;
-                close.MouseMove += Tab_MouseMove;
-                tabPanel.MouseUp += Tab_MouseUp;
-                title.MouseUp += Tab_MouseUp;
-                close.MouseUp += Tab_MouseUp;
-
-                tabPanel.Controls.Add(title);
-                tabPanel.Controls.Add(close);
-                _tabStrip.Controls.Add(tabPanel);
-                _tabPanelsById[tab.Id] = tabPanel;
-            }
-
-            if (_addTabButton != null)
-                _tabStrip.Controls.Add(_addTabButton);
-            if (_tabOverflowButton != null)
-                _tabStrip.Controls.Add(_tabOverflowButton);
-
-            _tabStrip.ResumeLayout();
-            UpdateTabStripLayout();
-        }
-
-        internal void UpdateTabStripVisuals()
-        {
-            if (_tabStrip == null) return;
-            _tabStrip.SuspendLayout();
-            for (int i = 0; i < _tabs.Count; i++)
-            {
-                var tab = _tabs[i];
-                if (!_tabPanelsById.TryGetValue(tab.Id, out var panel)) continue;
-                bool isActive = i == _activeTabIndex;
-                panel.BackColor = isActive ? _owner.ActiveTabBackColor : _owner.InactiveTabBackColor;
-                foreach (Control c in panel.Controls)
-                {
-                    if (c is Label lbl && (lbl.Tag as string) == "title")
-                    {
-                        lbl.Text = GetDisplayedTabTitle(tab);
-                        lbl.ForeColor = _owner.ForeColor_Dark;
-                    }
-                    else if (c is Label close && close.Text == "×")
-                    {
-                        close.ForeColor = _owner.SecondaryForeColor;
-                    }
-                }
-                panel.Invalidate();
-            }
-
-            if (_addTabButton != null)
-            {
-                _addTabButton.BackColor = _owner.TitleBarColor;
-                _addTabButton.ForeColor = _owner.ForeColor_Dark;
-                _addTabButton.FlatAppearance.MouseOverBackColor = _owner.ControlHoverColor;
-                _addTabButton.Invalidate();
-            }
-
-            if (_tabOverflowButton != null)
-            {
-                _tabOverflowButton.BackColor = _owner.TitleBarColor;
-                _tabOverflowButton.ForeColor = _owner.ForeColor_Dark;
-                _tabOverflowButton.FlatAppearance.MouseOverBackColor = _owner.ControlHoverColor;
-                _tabOverflowButton.Invalidate();
-            }
-
-            _tabStrip.Invalidate();
-            _titleBar?.Invalidate();
-            _tabStrip.ResumeLayout();
-        }
-
-        private string GetDisplayedTabTitle(TabState tab)
-            => _owner._searchController.IsTabSearchInProgress(tab.Id)
-                ? $"... {tab.Title}"
-                : tab.Title;
-
-        private void UpdateTabStripLayout()
-        {
-            if (_tabStrip == null) return;
-            if (_windowButtonsPanel != null && _titleBar != null)
-            {
-                _tabStrip.Width = Math.Max(_owner.Scale(100), _titleBar.ClientSize.Width - _windowButtonsPanel.Width);
-            }
-
-            int tabWidth = GetTabPanelWidth();
-            bool showOverflow = ShouldShowTabOverflow();
-            if (_tabOverflowButton != null) _tabOverflowButton.Visible = showOverflow;
-            GetVisibleTabRange(out int visibleStartIndex, out int visibleCount);
-            string? firstVisibleTabId = _tabs.Count > 0 ? _tabs[visibleStartIndex].Id : null;
-
-            bool visibleTabsMatch = _tabPanelsById.Count == visibleCount;
-            if (visibleTabsMatch)
-            {
-                for (int i = 0; i < visibleCount; i++)
-                {
-                    if (!_tabPanelsById.ContainsKey(_tabs[visibleStartIndex + i].Id))
-                    {
-                        visibleTabsMatch = false;
-                        break;
-                    }
-                }
-            }
-            if (!visibleTabsMatch)
-            {
-                RebuildTabStrip();
-                return;
-            }
-
-            foreach (var kvp in _tabPanelsById)
-            {
-                var panel = kvp.Value;
-                panel.Height = _owner.Scale(LogicalTabHeight);
-                panel.Margin = _owner.Scale(new Padding(
-                    kvp.Key == firstVisibleTabId ? 0 : 1,
-                    1,
-                    0,
-                    0));
-                panel.Width = tabWidth;
-                foreach (Control c in panel.Controls)
-                {
-                    if (c is Label lbl && (lbl.Tag as string) == "title")
-                    {
-                        lbl.Location = new Point(_owner.Scale(10), _owner.Scale(3));
-                        lbl.Size = new Size(Math.Max(_owner.Scale(40), panel.Width - _owner.Scale(40)), _owner.Scale(20));
-                    }
-                    else if (c is Label close && close.Text == "×")
-                    {
-                        close.Size = new Size(_owner.Scale(20), _owner.Scale(20));
-                        close.Location = new Point(panel.Width - _owner.Scale(25), _owner.Scale(3));
-                    }
-                }
-            }
-            _tabStrip.PerformLayout();
-        }
-
-        private bool ShouldShowTabOverflow()
-        {
-            if (_tabStrip == null) return false;
-            int count = _tabs.Count;
-            if (count <= 0) return false;
-            GetVisibleTabRange(out _, out int visibleCount);
-            return visibleCount < count;
-        }
-
-        private int GetTabPanelWidth()
-        {
-            if (_tabStrip == null) return _owner.Scale(240);
-            int count = _tabs.Count;
-            if (count <= 0) return _owner.Scale(240);
-
-            int maxWidth = _owner.Scale(240);
-            int minWidth = _owner.Scale(105);
-            int available = Math.Max(0, _tabStrip.ClientSize.Width - GetTabActionsWidth() - _owner.Scale(1));
-            int perTab = available / count;
-            return Math.Max(minWidth, Math.Min(maxWidth, perTab));
-        }
-
-        private void GetVisibleTabRange(out int startIndex, out int visibleCount)
-        {
-            startIndex = 0;
-            visibleCount = _tabs.Count;
-            if (_tabStrip == null || _tabs.Count == 0) return;
-
-            int tabWidth = GetTabPanelWidth();
-            int tabSlot = tabWidth + _owner.Scale(1);
-            int available = Math.Max(0, _tabStrip.ClientSize.Width - GetTabActionsWidth() - _owner.Scale(1));
-            int maxVisible = Math.Max(1, available / tabSlot);
-
-            if (maxVisible >= _tabs.Count)
-            {
-                visibleCount = _tabs.Count;
-                startIndex = 0;
-                return;
-            }
-
-            visibleCount = maxVisible;
-            int half = maxVisible / 2;
-            startIndex = _activeTabIndex - half;
-            if (startIndex < 0) startIndex = 0;
-            if (startIndex + visibleCount > _tabs.Count)
-                startIndex = _tabs.Count - visibleCount;
-        }
-
-        private int GetTabActionsWidth()
-        {
-            int width = 0;
-            if (_addTabButton != null) width += _addTabButton.Width + _addTabButton.Margin.Horizontal;
-            if (_tabOverflowButton != null) width += _tabOverflowButton.Width + _tabOverflowButton.Margin.Horizontal;
-            return width;
-        }
-
-        private void ShowTabOverflowMenu()
-        {
-            if (_tabOverflowButton == null || _tabStrip == null) return;
-
-            var menu = new ContextMenuStrip
-            {
-                Renderer = _owner._themeController.IsDarkTheme ? new DarkToolStripRenderer() : new LightToolStripRenderer(),
-                ShowImageMargin = false,
-                BackColor = _owner.BackColor_Dark
-            };
-
-            for (int i = 0; i < _tabs.Count; i++)
-            {
-                int idx = i;
-                string title = _tabs[i].Title;
-                if (string.IsNullOrWhiteSpace(title)) title = "Tab";
-                var item = new ToolStripMenuItem(title);
-                if (idx == _activeTabIndex)
-                    item.Font = new Font(item.Font, FontStyle.Bold);
-                item.Click += (s, e) => SwitchToTab(idx);
-                menu.Items.Add(item);
-            }
-
-            menu.Show(_tabOverflowButton, new Point(0, _tabOverflowButton.Height));
-        }
-
-        private static void EnableDoubleBuffering(Control control)
-        {
-            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                ?.SetValue(control, true, null);
-        }
-
-        private static void ApplyButtonTextOffset(Button btn, string text, int offsetY)
-        {
-            btn.Text = "";
-            btn.Tag = text;
-            btn.Paint += (s, e) =>
-            {
-                var b = (Button)s!;
-                if (b.Tag is not string t)
-                    return;
-                var rect = b.ClientRectangle;
-                rect.Offset(0, offsetY);
-                var color = b.Enabled ? b.ForeColor : SystemColors.GrayText;
-                TextRenderer.DrawText(
-                    e.Graphics,
-                    t,
-                    b.Font,
-                    rect,
-                    color,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            };
-        }
-
-        private void Tab_MouseDown(object? sender, MouseEventArgs e, string tabId)
-        {
-            if (e.Button == MouseButtons.Middle)
-            {
-                int idx = _tabs.FindIndex(t => t.Id == tabId);
-                CloseTab(idx);
-                return;
-            }
-
-            if (e.Button == MouseButtons.Left)
-            {
-                _tabDragId = tabId;
-                _tabDragStart = Control.MousePosition;
-            }
-        }
-
-        private void Tab_MouseMove(object? sender, MouseEventArgs e)
-        {
-            if (string.IsNullOrEmpty(_tabDragId)) return;
-            if (Control.MouseButtons != MouseButtons.Left) return;
-
-            var current = Control.MousePosition;
-            if (Math.Abs(current.X - _tabDragStart.X) < 6 && Math.Abs(current.Y - _tabDragStart.Y) < 6) return;
-
-            _tabStrip?.DoDragDrop(_tabDragId, DragDropEffects.Move);
-            _tabDragId = "";
-        }
-
-        private void Tab_MouseUp(object? sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left)
-                _tabDragId = "";
-        }
-
-        private void TabStrip_DragOver(object? sender, DragEventArgs e)
-        {
-            if (e.Data != null && e.Data.GetDataPresent(typeof(string)))
-                e.Effect = DragDropEffects.Move;
-        }
-
-        private void TabStrip_DragDrop(object? sender, DragEventArgs e)
-        {
-            if (_tabStrip == null) return;
-            if (e.Data == null || !e.Data.GetDataPresent(typeof(string))) return;
-            var rawTabId = e.Data.GetData(typeof(string));
-            if (rawTabId is not string tabId || string.IsNullOrEmpty(tabId)) return;
-
-            int fromIndex = _tabs.FindIndex(t => t.Id == tabId);
-            if (fromIndex < 0) return;
-
-            var point = _tabStrip.PointToClient(new Point(e.X, e.Y));
-            int toIndex = _tabs.Count - 1;
-            for (int i = 0; i < _tabs.Count; i++)
-            {
-                if (_tabPanelsById.TryGetValue(_tabs[i].Id, out var panel))
-                {
-                    if (point.X < panel.Right)
-                    {
-                        toIndex = i;
-                        break;
-                    }
-                }
-            }
-
-            if (toIndex == fromIndex) return;
-
-            var tab = _tabs[fromIndex];
-            _tabs.RemoveAt(fromIndex);
-            _tabs.Insert(toIndex, tab);
-
-            if (_activeTabIndex == fromIndex) _activeTabIndex = toIndex;
-            else if (fromIndex < _activeTabIndex && toIndex >= _activeTabIndex) _activeTabIndex--;
-            else if (fromIndex > _activeTabIndex && toIndex <= _activeTabIndex) _activeTabIndex++;
-
-            RebuildTabStrip();
-            UpdateTabStripVisuals();
-        }
     }
 }
