@@ -204,7 +204,6 @@ public partial class MainForm
                         string newPath = Path.Combine(Path.GetDirectoryName(oldPath)!, newName);
                         if (FileSystemService.ShellRename(oldPath, newName, _host.WindowHandle))
                         {
-                            TagManager.Instance.HandleRename(oldPath, newPath);
                             _ = _host.RefreshCurrentAsync(new List<string> { newPath });
                         }
                     }

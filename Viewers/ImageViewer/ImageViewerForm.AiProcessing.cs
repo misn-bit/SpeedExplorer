@@ -407,7 +407,7 @@ public partial class ImageViewerForm
 
     private async Task RunViewerTaggingAsync()
     {
-        if (_aiBusy)
+        if (!HasCurrentImage || _aiBusy)
             return;
 
         string? imagePath = GetCurrentImagePath();

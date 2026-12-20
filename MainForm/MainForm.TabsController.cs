@@ -30,6 +30,7 @@ public partial class MainForm
         private Button? _addTabButton;
         private Button? _tabOverflowButton;
         private int _tabLoadRequestId;
+        private CancellationTokenSource? _cacheValidationCancellation;
         private string? _pendingSearchRestoreTabId;
 
         public int Count => _tabs.Count;
@@ -288,6 +289,15 @@ public partial class MainForm
             _owner.LogListViewState("TAB", $"switch-begin target={index} current={_activeTabIndex}");
 
             if (saveCurrent) SaveCurrentTabState();
+            if (_owner._nav.IsNavigating)
+            {
+                _owner._nav.DequeuePending();
+                _owner._loadCts?.Cancel();
+                _owner._suppressHistoryUpdate = false;
+            }
+            _cacheValidationCancellation?.Cancel();
+            _cacheValidationCancellation = null;
+            _tabLoadRequestId++;
             _owner._searchController.DetachForTabSwitch();
             _activeTabIndex = index;
 
@@ -320,17 +330,18 @@ public partial class MainForm
             tab.SortDirection = State.SortDirection;
             tab.TaggedFilesOnTop = State.TaggedFilesOnTop;
             tab.LastSelection = new Dictionary<string, string>(_owner._nav.LastSelection);
-            tab.FolderSortSettings = new Dictionary<string, (SortColumn Column, SortDirection Direction)>(_owner._nav.FolderSortSettings);
+            tab.FolderSortSettings = new Dictionary<string, (SortColumn Column, SortDirection Direction, bool TaggedOnTop)>(_owner._nav.FolderSortSettings);
             tab.BackHistory = CloneStack(_owner._nav.BackHistory);
             tab.ForwardHistory = CloneStack(_owner._nav.ForwardHistory);
             tab.IsShellMode = State.IsShellMode;
             tab.CurrentShellId = ShellNavigationController.IsShellIdPath(State.CurrentPath) ? State.CurrentPath : "";
             tab.Title = GetTabTitleForPath(State.CurrentPath, tab.IsSearchMode);
             tab.CachedPath = State.CurrentPath;
-            tab.CachedDirectoryWriteTimeUtc = GetDirectoryWriteTimeUtc(State.CurrentPath);
-            tab.CachedItems = new List<FileItem>(State.Items);
-            tab.CachedAllItems = new List<FileItem>(State.AllItems);
-            tab.HasCachedSnapshot = true;
+            // Transfer the current lists to the tab. Navigation replaces the lists;
+            // copying them here makes switching proportional to folder size.
+            tab.CachedItems = State.Items;
+            tab.CachedAllItems = State.AllItems;
+            tab.HasCachedSnapshot = !_owner._nav.IsNavigating;
             CaptureListState(tab);
         }
 
@@ -342,10 +353,29 @@ public partial class MainForm
 
         private async Task LoadTabStateAsync(TabState tab, int requestId)
         {
+            // Finish cancelling the previous navigation before restoring cached
+            // rows, so its continuation cannot replace the newly active tab.
+            while (_owner._nav.IsNavigating)
+            {
+                await _owner._nav.WhenNavigationIdle;
+                if (requestId != _tabLoadRequestId)
+                    return;
+            }
+            if (requestId != _tabLoadRequestId)
+                return;
+
             string requestedPath = tab.CurrentPath;
             _owner.LogListViewState("TAB", $"load-begin req={requestId} path=\"{TraceText(requestedPath)}\" search={tab.IsSearchMode}");
             bool restoreSearchMode = tab.IsSearchMode;
             string restoreSearchText = tab.SearchText;
+            bool useCachedSnapshot =
+                (restoreSearchMode || (!IsShellPath(tab.CurrentPath) && tab.CurrentPath != ThisPcPath)) &&
+                tab.HasCachedSnapshot &&
+                !string.IsNullOrWhiteSpace(tab.CachedPath) &&
+                string.Equals(tab.CachedPath, tab.CurrentPath, StringComparison.OrdinalIgnoreCase) &&
+                tab.CachedItems != null &&
+                tab.CachedAllItems != null;
+
             _pendingSearchRestoreTabId = restoreSearchMode ? tab.Id : null;
             _owner._nav.LastSelection = new Dictionary<string, string>(tab.LastSelection);
             _owner._nav.BackHistory = CloneStack(tab.BackHistory);
@@ -354,30 +384,6 @@ public partial class MainForm
             if (!restoreSearchMode && tab.SelectedPaths.Count > 0)
             {
                 restoreSelection = new List<string>(tab.SelectedPaths);
-            }
-
-            bool useCachedSnapshot =
-                !IsShellPath(tab.CurrentPath) &&
-                tab.HasCachedSnapshot &&
-                !string.IsNullOrWhiteSpace(tab.CachedPath) &&
-                string.Equals(tab.CachedPath, tab.CurrentPath, StringComparison.OrdinalIgnoreCase) &&
-                IsCachedDirectoryCurrent(tab) &&
-                tab.CachedItems != null &&
-                tab.CachedAllItems != null;
-
-            if (useCachedSnapshot)
-            {
-                _owner._pendingTabCachePath = tab.CurrentPath;
-                _owner._pendingTabCacheItems = tab.CachedItems;
-                _owner._pendingTabCacheAllItems = tab.CachedAllItems;
-                _owner._pendingTabCacheIsSearchMode = restoreSearchMode;
-            }
-            else
-            {
-                _owner._pendingTabCachePath = null;
-                _owner._pendingTabCacheItems = null;
-                _owner._pendingTabCacheAllItems = null;
-                _owner._pendingTabCacheIsSearchMode = false;
             }
 
             if (!restoreSearchMode && tab.TopItemIndex >= 0)
@@ -396,11 +402,8 @@ public partial class MainForm
                 RestoreCachedTabState(tab, restoreSelection, restoreSearchMode, restoreSearchText);
                 _owner._pendingTabTopRestorePath = null;
                 _owner._pendingTabTopRestoreIndex = -1;
-                _owner._pendingTabCachePath = null;
-                _owner._pendingTabCacheItems = null;
-                _owner._pendingTabCacheAllItems = null;
-                _owner._pendingTabCacheIsSearchMode = false;
                 _pendingSearchRestoreTabId = null;
+                StartCacheValidation(tab, requestId);
                 return;
             }
 
@@ -416,13 +419,12 @@ public partial class MainForm
             }
             finally
             {
-                _owner._suppressHistoryUpdate = false;
-                _owner._pendingTabTopRestorePath = null;
-                _owner._pendingTabTopRestoreIndex = -1;
-                _owner._pendingTabCachePath = null;
-                _owner._pendingTabCacheItems = null;
-                _owner._pendingTabCacheAllItems = null;
-                _owner._pendingTabCacheIsSearchMode = false;
+                if (requestId == _tabLoadRequestId)
+                {
+                    _owner._suppressHistoryUpdate = false;
+                    _owner._pendingTabTopRestorePath = null;
+                    _owner._pendingTabTopRestoreIndex = -1;
+                }
             }
 
             if (requestId != _tabLoadRequestId)
@@ -453,16 +455,8 @@ public partial class MainForm
                     _owner._suppressSearchTextChanged = false;
                 }
 
-                if (useCachedSnapshot)
-                {
-                    _owner._searchController.RestoreCachedSearchState(restoreSearchText);
-                    _owner.LogListViewState("TAB", $"load-after-search-cache req={requestId}");
-                }
-                else
-                {
-                    _owner._searchController.StartSearch(restoreSearchText);
-                    _owner.LogListViewState("TAB", $"load-after-search-start req={requestId}");
-                }
+                _owner._searchController.StartSearch(restoreSearchText);
+                _owner.LogListViewState("TAB", $"load-after-search-start req={requestId}");
 
                 if (string.Equals(_pendingSearchRestoreTabId, tab.Id, StringComparison.Ordinal))
                     _pendingSearchRestoreTabId = null;
@@ -486,6 +480,99 @@ public partial class MainForm
                 _owner.LogListViewState("TAB", $"load-end req={requestId}");
             }));
         }
+
+        private void StartCacheValidation(TabState tab, int requestId)
+        {
+            var cancellation = new CancellationTokenSource();
+            _cacheValidationCancellation = cancellation;
+            _owner.ObserveTask(ValidateCachedTabAsync(tab, requestId, cancellation), "TabsController.ValidateCache");
+        }
+
+        private async Task ValidateCachedTabAsync(TabState tab, int requestId, CancellationTokenSource cancellation)
+        {
+            var token = cancellation.Token;
+            string path = tab.CurrentPath;
+            bool search = tab.IsSearchMode;
+            var snapshot = State.AllItems;
+            var visibleSnapshot = State.Items;
+            try
+            {
+                // Avoid starting disk work when the user is cycling through tabs.
+                await Task.Delay(search ? 1500 : 750, token);
+                if (!IsActiveSnapshot(tab, requestId, path, snapshot, search))
+                    return;
+
+                List<FileItem>? fresh;
+                if (search)
+                {
+                    fresh = await _owner._searchController.GetRefreshedCachedResultsAsync(token);
+                    if (fresh == null || !ReferenceEquals(State.Items, visibleSnapshot))
+                        return;
+                }
+                else
+                {
+                    bool current = await Task.Run(() => TabSnapshotValidator.IsCurrent(path, snapshot, token), token);
+                    if (current || token.IsCancellationRequested || !IsActiveSnapshot(tab, requestId, path, snapshot, false))
+                        return;
+                    fresh = await FileSystemService.GetFilesAsync(path, token);
+                }
+
+                while (!token.IsCancellationRequested && IsActiveSnapshot(tab, requestId, path, snapshot, search))
+                {
+                    var column = State.SortColumn;
+                    var direction = State.SortDirection;
+                    bool taggedOnTop = State.TaggedFilesOnTop;
+                    var sorted = await Task.Run(() =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        FileSystemService.SortItems(fresh, column, direction, taggedOnTop);
+                        return new List<FileItem>(fresh);
+                    }, token);
+
+                    if (token.IsCancellationRequested || !IsActiveSnapshot(tab, requestId, path, snapshot, search))
+                        return;
+                    if (column != State.SortColumn || direction != State.SortDirection || taggedOnTop != State.TaggedFilesOnTop)
+                        continue;
+                    if (search && !_owner._searchController.TryReplaceCachedResults(visibleSnapshot, sorted))
+                        return;
+
+                    var position = _owner.CaptureStreamingListPosition();
+                    int topIndex = position.TopPath == null ? -1 : sorted.FindIndex(item =>
+                        string.Equals(item.FullPath, position.TopPath, StringComparison.OrdinalIgnoreCase));
+                    if (!search)
+                    {
+                        State.AllItems = fresh;
+                        tab.CachedAllItems = fresh;
+                    }
+                    State.Items = sorted;
+                    tab.CachedItems = sorted;
+                    RestoreListViewSnapshot(path, position.SelectedPaths, topIndex,
+                        focusList: false, selectDefault: false);
+                    _owner._listView.Invalidate();
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            finally
+            {
+                if (ReferenceEquals(_cacheValidationCancellation, cancellation))
+                    _cacheValidationCancellation = null;
+                cancellation.Dispose();
+            }
+        }
+
+        private bool IsActiveSnapshot(TabState tab, int requestId, string path, List<FileItem> snapshot, bool search)
+            => !_owner.IsDisposed && !_owner.Disposing &&
+               requestId == _tabLoadRequestId && _activeTabIndex >= 0 && _activeTabIndex < _tabs.Count &&
+               ReferenceEquals(_tabs[_activeTabIndex], tab) &&
+               string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase) &&
+               ReferenceEquals(State.AllItems, snapshot) && _owner.IsSearchMode == search;
 
         private void RestoreCachedTabState(
             TabState tab,
@@ -575,16 +662,6 @@ public partial class MainForm
                 SetRedraw(redrawScope, enabled: true);
             }
 
-            try
-            {
-                _owner._listView.Refresh();
-                _owner._addressBar?.Refresh();
-                _owner._statusBar?.Refresh();
-                _tabStrip?.Refresh();
-                _titleBar?.Refresh();
-            }
-            catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-
             _owner.LogListViewState("TAB", $"load-fast-cache path=\"{TraceText(path)}\" count={State.Items.Count}");
         }
 
@@ -592,7 +669,6 @@ public partial class MainForm
         {
             const uint RDW_INVALIDATE = 0x0001;
             const uint RDW_ALLCHILDREN = 0x0080;
-            const uint RDW_UPDATENOW = 0x0100;
 
             foreach (var control in controls)
             {
@@ -603,13 +679,14 @@ public partial class MainForm
                 {
                     SendMessage(control.Handle, WM_SETREDRAW, enabled ? 1 : 0, 0);
                     if (enabled)
-                        RedrawWindow(control.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                        RedrawWindow(control.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
                 catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
             }
         }
 
-        private void RestoreListViewSnapshot(string path, List<string>? restoreSelection, int topItemIndex)
+        private void RestoreListViewSnapshot(string path, List<string>? restoreSelection, int topItemIndex,
+            bool focusList = true, bool selectDefault = true)
         {
             _owner._listView.BeginUpdate();
             try
@@ -633,12 +710,11 @@ public partial class MainForm
 
                     if (restoreSelection != null && restoreSelection.Count > 0)
                     {
-                        foreach (var p in restoreSelection)
+                        // Resolve all selections in one pass through the folder.
+                        var selected = new HashSet<string>(restoreSelection, StringComparer.OrdinalIgnoreCase);
+                        for (int index = 0; index < State.Items.Count && selected.Count > 0; index++)
                         {
-                            int index = State.Items.FindIndex(x =>
-                                x.FullPath.Equals(p, StringComparison.OrdinalIgnoreCase) ||
-                                x.Name.Equals(Path.GetFileName(p), StringComparison.OrdinalIgnoreCase));
-                            if (index < 0)
+                            if (!selected.Remove(State.Items[index].FullPath))
                                 continue;
                             if (_owner.IsTileView && index >= _owner._listView.Items.Count)
                                 continue;
@@ -652,7 +728,7 @@ public partial class MainForm
                         }
                     }
 
-                    if (!restored && _owner._nav.LastSelection.TryGetValue(path, out var lastSelectedName))
+                    if (selectDefault && !restored && _owner._nav.LastSelection.TryGetValue(path, out var lastSelectedName))
                     {
                         int index = State.Items.FindIndex(x => x.Name == lastSelectedName);
                         if (index >= 0 && (!_owner.IsTileView || index < _owner._listView.Items.Count))
@@ -663,7 +739,7 @@ public partial class MainForm
                         }
                     }
 
-                    if (!restored)
+                    if (selectDefault && !restored)
                     {
                         _owner._listView.SelectedIndices.Add(0);
                         _owner.FocusAndAnchorListIndex(0, ensureVisible: false);
@@ -689,7 +765,7 @@ public partial class MainForm
 
             bool preserveAiPanelFocus = _owner._llmChatPanel != null && _owner._llmChatPanel.IsExpanded;
             bool isRenaming = _owner._renameTextBox != null && !_owner._renameTextBox.IsDisposed;
-            if (!preserveAiPanelFocus && !isRenaming)
+            if (focusList && !preserveAiPanelFocus && !isRenaming)
                 _owner._listView.Focus();
         }
 
@@ -815,7 +891,6 @@ public partial class MainForm
                             return;
 
                         tab.CachedPath = path;
-                        tab.CachedDirectoryWriteTimeUtc = GetDirectoryWriteTimeUtc(path);
                         tab.CachedAllItems = allItems;
                         tab.CachedItems = items;
                         tab.HasCachedSnapshot = true;
@@ -829,7 +904,6 @@ public partial class MainForm
                         string.Equals(tab.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
                     {
                         tab.CachedPath = path;
-                        tab.CachedDirectoryWriteTimeUtc = GetDirectoryWriteTimeUtc(path);
                         tab.CachedAllItems = allItems;
                         tab.CachedItems = items;
                         tab.HasCachedSnapshot = true;
@@ -958,7 +1032,7 @@ public partial class MainForm
             if (!IsShellPath(path) &&
                 _owner._nav.FolderSortSettings.TryGetValue(path, out var saved))
             {
-                return (saved.Column, saved.Direction, saved.Column == SortColumn.Tags);
+                return (saved.Column, saved.Direction, saved.TaggedOnTop);
             }
 
             return (SortColumn.Name, SortDirection.Ascending, false);
@@ -1017,7 +1091,6 @@ public partial class MainForm
                     continue;
 
                 tab.CachedPath = path;
-                tab.CachedDirectoryWriteTimeUtc = GetDirectoryWriteTimeUtc(path);
                 tab.CachedAllItems = new List<FileItem>(allItems);
                 tab.HasCachedSnapshot = true;
 
@@ -1151,14 +1224,12 @@ public partial class MainForm
                 if (!addedAllItems)
                 {
                     tab.HasCachedSnapshot = false;
-                    tab.CachedDirectoryWriteTimeUtc = null;
                     continue;
                 }
 
                 var sorted = new List<FileItem>(tab.CachedAllItems);
                 FileSystemService.SortItems(sorted, tab.SortColumn, tab.SortDirection, tab.TaggedFilesOnTop);
                 tab.CachedItems = sorted;
-                tab.CachedDirectoryWriteTimeUtc = GetDirectoryWriteTimeUtc(tab.CachedPath);
             }
         }
 
@@ -1214,32 +1285,6 @@ public partial class MainForm
 
             try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
             catch { return Path.TrimEndingDirectorySeparator(path); }
-        }
-
-        private static bool IsCachedDirectoryCurrent(TabState tab)
-        {
-            if (!tab.CachedDirectoryWriteTimeUtc.HasValue)
-                return false;
-
-            var currentWriteTimeUtc = GetDirectoryWriteTimeUtc(tab.CurrentPath);
-            return currentWriteTimeUtc.HasValue &&
-                   currentWriteTimeUtc.Value == tab.CachedDirectoryWriteTimeUtc.Value;
-        }
-
-        private static DateTime? GetDirectoryWriteTimeUtc(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path) || IsShellPath(path) || path == ThisPcPath)
-                return null;
-
-            try
-            {
-                return Directory.Exists(path) ? Directory.GetLastWriteTimeUtc(path) : null;
-            }
-            catch (Exception __ex)
-            {
-                System.Diagnostics.Debug.WriteLine(__ex);
-                return null;
-            }
         }
 
         private void RebuildTabStrip()

@@ -28,6 +28,8 @@ public partial class ImageViewerForm
 
     private void ToggleManualOcrDrawMode()
     {
+        if (!HasCurrentImage)
+            return;
         _manualOcrDrawMode = !_manualOcrDrawMode;
         _isDrawingManualOcrRegion = false;
         UpdateManualOcrUiState();
@@ -48,7 +50,7 @@ public partial class ImageViewerForm
 
     private void UpdateManualOcrUiState()
     {
-        bool canEdit = _currentImage != null && !IsCurrentImageActivelyProcessing();
+        bool canEdit = HasCurrentImage && !IsCurrentImageActivelyProcessing();
         _drawOcrBoxBtn.Enabled = canEdit;
         _clearManualOcrBoxesBtn.Enabled = canEdit && _pendingManualOcrRegions.Count > 0;
         _drawOcrBoxBtn.BackColor = _manualOcrDrawMode ? Color.FromArgb(78, 78, 78) : Color.FromArgb(60, 60, 60);
@@ -60,16 +62,16 @@ public partial class ImageViewerForm
     {
         _aiBusy = busy;
         UpdateAiActionControlsState();
-        _targetLanguageBox.Enabled = _currentImage != null;
-        _sourceLanguageHintBox.Enabled = _currentImage != null;
-        _ocrHintBox.Enabled = _currentImage != null;
-        _translationContextHintBox.Enabled = _currentImage != null;
-        _ocrReasoningCheck.Enabled = _currentImage != null;
-        _translationReasoningCheck.Enabled = _currentImage != null;
+        _targetLanguageBox.Enabled = HasCurrentImage;
+        _sourceLanguageHintBox.Enabled = HasCurrentImage;
+        _ocrHintBox.Enabled = HasCurrentImage;
+        _translationContextHintBox.Enabled = HasCurrentImage;
+        _ocrReasoningCheck.Enabled = HasCurrentImage;
+        _translationReasoningCheck.Enabled = HasCurrentImage;
         _abortBtn.Visible = busy;
         UpdateCancelCurrentJobButton();
         _overlayToggle.Enabled = true;
-        _showSavedOcrCheck.Enabled = _currentImage != null;
+        _showSavedOcrCheck.Enabled = HasCurrentImage;
         _copyResultBtn.Enabled = true;
         _aiStatusLabel.Text = statusText;
         if (busy)
@@ -120,9 +122,11 @@ public partial class ImageViewerForm
     private void UpdateAiActionControlsState()
     {
         bool currentImageActive = IsCurrentImageActivelyProcessing();
-        _ocrBtn.Enabled = _currentImage != null && !currentImageActive;
-        _translateBtn.Enabled = _currentImage != null && !currentImageActive;
-        _tagBtn.Enabled = _currentImage != null && !currentImageActive && !_aiBusy && _tagCts == null;
+        _showSavedOcrCheck.Enabled = HasCurrentImage;
+        _showSavedTranslationCheck.Enabled = HasCurrentImage && _showSavedOcrCheck.Checked && _savedTranslationForCurrentImage != null;
+        _ocrBtn.Enabled = HasCurrentImage && !currentImageActive;
+        _translateBtn.Enabled = HasCurrentImage && !currentImageActive;
+        _tagBtn.Enabled = HasCurrentImage && !currentImageActive && !_aiBusy && _tagCts == null;
     }
 
     private int GetQueuedAiJobsForImage(string imagePath)

@@ -10,7 +10,7 @@ public partial class ImageViewerForm
 {
     private void EditOverlayDefaults(bool perImage)
     {
-        if (perImage && string.IsNullOrWhiteSpace(GetCurrentImagePath()))
+        if (perImage && !HasCurrentImage)
             return;
 
         OverlayStyleDefaults current = perImage
@@ -160,7 +160,7 @@ public partial class ImageViewerForm
 
     private void EditContextOverlayBlock()
     {
-        if (_contextOverlayBlockIndex < 0 || _contextOverlayBlockIndex >= _overlayBlocks.Count)
+        if (!HasCurrentImage || _contextOverlayBlockIndex < 0 || _contextOverlayBlockIndex >= _overlayBlocks.Count)
             return;
 
         string? imagePath = GetCurrentImagePath();

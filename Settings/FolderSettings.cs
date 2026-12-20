@@ -11,5 +11,6 @@ public class FolderSortState
 {
     public SortColumn Column { get; set; }
     public SortDirection Direction { get; set; }
+    public bool? TaggedFilesOnTop { get; set; }
     public int? IconSize { get; set; }
 }

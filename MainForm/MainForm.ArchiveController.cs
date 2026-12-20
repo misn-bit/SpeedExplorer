@@ -41,52 +41,36 @@ public partial class MainForm
         public void ExtractZipHere()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1) return;
-            string zipPath = paths[0];
-            if (!IsZipFilePath(zipPath)) return;
+            if (paths.Length != 1 || !IsZipFilePath(paths[0])) return;
             if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
-
             if (MessageBox.Show("Files may be overwritten. Continue?", "Extract Here", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
                 return;
 
-            try
-            {
-                ZipFile.ExtractToDirectory(zipPath, State.CurrentPath, overwriteFiles: true);
-                _ = _owner.RefreshCurrentAsync();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to extract archive: {ex.Message}", "Extract Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            string destination = State.CurrentPath;
+            RunArchiveOperation("Extract ZIP", "Extract Error",
+                (progress, token) => ZipArchiveService.ExtractAsync(paths[0], destination, progress, token));
         }
 
         public void ExtractZipToFolder()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1) return;
-            string zipPath = paths[0];
-            if (!IsZipFilePath(zipPath)) return;
+            if (paths.Length != 1 || !IsZipFilePath(paths[0])) return;
             if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
 
             using var fbd = new FolderBrowserDialog
             {
                 Description = "Select destination folder",
                 UseDescriptionForTitle = true,
-                    SelectedPath = State.CurrentPath,
+                SelectedPath = State.CurrentPath,
                 ShowNewFolderButton = true
             };
             if (fbd.ShowDialog(_owner) != DialogResult.OK) return;
-            string destination = fbd.SelectedPath;
+            if (MessageBox.Show("Files may be overwritten. Continue?", "Extract ZIP", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+                return;
 
-            try
-            {
-                ExtractZipWithProgress(zipPath, destination);
-                _ = _owner.RefreshCurrentAsync();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to extract archive: {ex.Message}", "Extract Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            string destination = fbd.SelectedPath;
+            RunArchiveOperation("Extract ZIP", "Extract Error",
+                (progress, token) => ZipArchiveService.ExtractAsync(paths[0], destination, progress, token));
         }
 
         public void CreateZipFromSelection()
@@ -108,85 +92,21 @@ public partial class MainForm
                 InitialDirectory = State.CurrentPath,
                 OverwritePrompt = true
             };
-
             if (sfd.ShowDialog(_owner) != DialogResult.OK) return;
 
-            try
-            {
-                CreateZipWithProgress(paths, sfd.FileName, CompressionLevel.Optimal);
-                _ = _owner.RefreshCurrentAsync();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to create archive: {ex.Message}", "Archive Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            string output = sfd.FileName;
+            RunArchiveOperation("Create ZIP", "Archive Error",
+                (progress, token) => ZipArchiveService.CreateAsync(paths, output, CompressionLevel.Optimal, progress, token));
         }
 
-        public void ExtractZipWithProgress(string zipPath, string destination)
+        private void RunArchiveOperation(string title, string errorTitle,
+            Func<IProgress<ArchiveProgress>, System.Threading.CancellationToken, System.Threading.Tasks.Task> operation)
         {
-            using var zip = ZipFile.OpenRead(zipPath);
-            int total = zip.Entries.Count;
-            int index = 0;
-
-            foreach (var entry in zip.Entries)
-            {
-                index++;
-                _owner._statusLabel.Text = string.Format(Localization.T("status_extracting"), index, total, entry.FullName);
-                if (index % 8 == 0)
-                {
-                    try { _owner._statusBar?.Invalidate(); _owner._statusBar?.Update(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                }
-
-                string targetPath = Path.Combine(destination, entry.FullName);
-                string? targetDir = Path.GetDirectoryName(targetPath);
-                if (!string.IsNullOrEmpty(targetDir))
-                    Directory.CreateDirectory(targetDir);
-
-                if (string.IsNullOrEmpty(entry.Name))
-                {
-                    Directory.CreateDirectory(targetPath);
-                    continue;
-                }
-
-                entry.ExtractToFile(targetPath, overwrite: true);
-            }
-        }
-
-        public void CreateZipWithProgress(string[] paths, string outputZipPath, CompressionLevel level)
-        {
-            var allFiles = new List<(string FilePath, string EntryName)>();
-
-            foreach (var p in paths)
-            {
-                if (File.Exists(p))
-                {
-                    allFiles.Add((p, Path.GetFileName(p)));
-                }
-                else if (Directory.Exists(p))
-                {
-                    string rootName = Path.GetFileName(p);
-                    foreach (var file in Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories))
-                    {
-                        string relativePath = Path.GetRelativePath(p, file);
-                        string entryName = Path.Combine(rootName, relativePath).Replace('\\', '/');
-                        allFiles.Add((file, entryName));
-                    }
-                }
-            }
-
-            using var zip = ZipFile.Open(outputZipPath, ZipArchiveMode.Create);
-            int total = allFiles.Count;
-            int index = 0;
-            foreach (var (filePath, entryName) in allFiles)
-            {
-                index++;
-                _owner._statusLabel.Text = string.Format(Localization.T("status_compressing"), index, total, entryName);
-                if (index % 8 == 0)
-                {
-                    try { _owner._statusBar?.Invalidate(); _owner._statusBar?.Update(); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                }
-                zip.CreateEntryFromFile(filePath, entryName, level);
-            }
+            using var dialog = new ArchiveProgressForm(title, operation);
+            dialog.ShowDialog(_owner);
+            if (dialog.Error != null)
+                MessageBox.Show($"Archive operation failed: {dialog.Error.Message}", errorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _ = _owner.RefreshCurrentAsync();
         }
 
         public string GetWinRarPath()

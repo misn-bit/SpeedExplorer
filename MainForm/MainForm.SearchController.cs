@@ -72,7 +72,8 @@ public partial class MainForm
             public required string TabId { get; init; }
             public required string Path { get; init; }
             public required string Query { get; init; }
-            public required List<FileItem> Results { get; init; }
+            public required List<FileItem> Results { get; set; }
+            public long LastValidatedTick { get; set; }
             public CancellationTokenSource? Cancellation { get; set; }
             public bool IsInProgress { get; set; }
             public bool IsTagOnly { get; init; }
@@ -225,6 +226,7 @@ public partial class MainForm
                 string.Equals(existing.Path, State.CurrentPath, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(existing.Query, query, StringComparison.Ordinal))
             {
+                IsTagSearchOnly = existing.IsTagOnly;
                 ActivateRun(existing);
                 return;
             }
@@ -246,6 +248,63 @@ public partial class MainForm
             };
             _runsByTab[restored.TabId] = restored;
             ActivateRun(restored);
+        }
+
+        public async Task<List<FileItem>?> GetRefreshedCachedResultsAsync(CancellationToken token)
+        {
+            var run = _activeRun;
+            if (run == null || !IsActiveRun(run) || run.IsInProgress || run.WasStopped ||
+                run.Cancellation != null || !IsCurrentSearch(run))
+                return null;
+
+            // Repeated tab switches should not repeatedly scan an entire tree.
+            if (run.LastValidatedTick != 0 && Environment.TickCount64 - run.LastValidatedTick < 30_000)
+                return null;
+
+            var previous = run.Results;
+            var fresh = await Task.Run(async () =>
+            {
+                if (run.IsTagOnly)
+                    return await FileSystemService.SearchTagsAsync(run.Path, run.Query, ct: token);
+
+                if (run.Path != ThisPcPath)
+                    return await FileSystemService.SearchFilesRecursiveAsync(run.Path, run.Query, ct: token);
+
+                var results = new List<FileItem>();
+                foreach (var drive in DriveInfo.GetDrives().Where(d => d.IsReady))
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        results.AddRange(await FileSystemService.SearchFilesRecursiveAsync(drive.Name, run.Query, ct: token));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        System.Diagnostics.Debug.WriteLine(ex);
+                    }
+                }
+                return results;
+            }, token);
+            bool unchanged = await Task.Run(() => TabSnapshotValidator.AreEquivalent(previous, fresh, token), token);
+            if (token.IsCancellationRequested || !IsCurrentSearch(run) || !IsActiveRun(run))
+                return null;
+
+            run.LastValidatedTick = Environment.TickCount64;
+            return unchanged ? null : fresh;
+        }
+
+        public bool TryReplaceCachedResults(List<FileItem> expected, List<FileItem> fresh)
+        {
+            var run = _activeRun;
+            if (run == null || !IsActiveRun(run) || !ReferenceEquals(run.Results, expected) ||
+                !ReferenceEquals(State.Items, expected) || run.IsInProgress)
+                return false;
+
+            run.Results = fresh;
+            run.Scanned = Math.Max(run.Scanned, fresh.Count);
+            run.StatusText = string.Format(Localization.T("status_search_done"), fresh.Count, run.Scanned);
+            _owner.StatusLabel.Text = run.StatusText;
+            return true;
         }
 
         public bool TryBuildProgressVirtualItem(int index, out ListViewItem item)
@@ -576,6 +635,7 @@ public partial class MainForm
 
                 FileSystemService.SortItems(results, run.SortColumn, run.SortDirection, run.TaggedFilesOnTop);
                 run.IsInProgress = false;
+                run.LastValidatedTick = Environment.TickCount64;
                 run.Scanned = Math.Max(finalScanned, results.Count);
                 run.StatusText = string.Format(Localization.T("status_search_done"), results.Count, run.Scanned);
                 run.Cancellation = null;

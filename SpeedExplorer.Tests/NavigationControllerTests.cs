@@ -7,6 +7,22 @@ namespace SpeedExplorer.Tests;
 public sealed class NavigationControllerTests
 {
     [Fact]
+    public async Task NavigationIdleCompletesWhenNavigationEnds()
+    {
+        var controller = new NavigationController(new FakeNavigationHost());
+        Assert.True(controller.WhenNavigationIdle.IsCompleted);
+
+        controller.BeginNavigation();
+        var idle = controller.WhenNavigationIdle;
+        Assert.True(controller.IsNavigating);
+        Assert.False(idle.IsCompleted);
+
+        controller.EndNavigation();
+        await idle;
+        Assert.False(controller.IsNavigating);
+    }
+
+    [Fact]
     public void GoBack_MovesCurrentPathToForwardHistoryAndNavigatesToPreviousPath()
     {
         var host = new FakeNavigationHost { CurrentPath = @"C:\current" };

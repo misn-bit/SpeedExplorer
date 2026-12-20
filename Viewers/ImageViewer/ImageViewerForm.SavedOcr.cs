@@ -81,7 +81,7 @@ public partial class ImageViewerForm
             envelope.TranslationLines = new List<string>();
             envelope.TranslationSavedUtcTicks = 0;
 
-            File.WriteAllText(cachePath, SerializeOcrCacheEnvelopeForDisk(envelope));
+            AppStorage.WriteTextToPath(GetOcrCachePath(imagePath), SerializeOcrCacheEnvelopeForDisk(envelope));
         }
         catch (Exception ex)
         {

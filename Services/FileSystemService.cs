@@ -538,12 +538,19 @@ public class FileSystemService
             SortColumn.DateModified => a.DateModified.CompareTo(b.DateModified),
             SortColumn.DateCreated => a.DateCreated.CompareTo(b.DateCreated),
             SortColumn.Type => string.Compare(a.Extension, b.Extension, StringComparison.OrdinalIgnoreCase),
+            SortColumn.Location => CompareLocation(a, b),
             SortColumn.Tags => CompareTags(a, b, tagSortKeys),
             SortColumn.Format => string.Compare(a.DriveFormat, b.DriveFormat, StringComparison.OrdinalIgnoreCase),
             SortColumn.FreeSpace => a.FreeSpace.CompareTo(b.FreeSpace),
             SortColumn.DriveNumber => a.DriveNumber.CompareTo(b.DriveNumber),
             _ => 0
         };
+    }
+
+    private static int CompareLocation(FileItem a, FileItem b)
+    {
+        int result = string.Compare(a.DirectoryNameDisplay, b.DirectoryNameDisplay, StringComparison.OrdinalIgnoreCase);
+        return result != 0 ? result : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int CompareTags(FileItem a, FileItem b, Dictionary<FileItem, string>? tagSortKeys)
@@ -733,6 +740,9 @@ public class FileSystemService
         var result = ExecuteShellOp(FO_RENAME, new[] { sourcePath }, targetPath, ownerHandle, false);
         if (!result.Succeeded)
             return false;
+
+        try { TagManager.Instance.HandleRename(sourcePath, targetPath); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
 
         if (recordOperation)
         {

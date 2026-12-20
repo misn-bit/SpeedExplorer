@@ -271,7 +271,7 @@ public partial class MainForm
                 State.CurrentPath != ThisPcPath &&
                 !ShellNavigationController.IsShellPath(State.CurrentPath))
             {
-                _owner._nav.FolderSortSettings[State.CurrentPath] = (State.SortColumn, State.SortDirection);
+                _owner._nav.FolderSortSettings[State.CurrentPath] = (State.SortColumn, State.SortDirection, State.TaggedFilesOnTop);
                 _owner.SaveFolderSettings();
             }
 

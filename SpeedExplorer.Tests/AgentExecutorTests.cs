@@ -857,4 +857,24 @@ public sealed class AgentExecutorTests : IDisposable
         // The tail is what carries the continuation command; losing it is the original bug.
         Assert.Contains("\"offset\":" + LlmExecutor.ReadMaxChars, clipped);
     }
+    [Fact]
+    public void RenameUndoAndRedoMoveTagsWithTheFile()
+    {
+        string oldPath = Path.Combine(_baseDir, "old.txt");
+        string newPath = Path.Combine(_baseDir, "new.txt");
+        File.WriteAllText(oldPath, "contents");
+        Tags.AddTag(oldPath, "important");
+
+        Assert.True(FileSystemService.ShellRename(oldPath, "new.txt", IntPtr.Zero, recordOperation: false));
+        Assert.Contains("important", Tags.GetTags(newPath));
+        Assert.Empty(Tags.GetTags(oldPath));
+
+        var operation = new RenameOperation(_baseDir, "old.txt", "new.txt", IntPtr.Zero);
+        operation.Undo();
+        Assert.Contains("important", Tags.GetTags(oldPath));
+        Assert.Empty(Tags.GetTags(newPath));
+        operation.Redo();
+        Assert.Contains("important", Tags.GetTags(newPath));
+        Assert.Empty(Tags.GetTags(oldPath));
+    }
 }

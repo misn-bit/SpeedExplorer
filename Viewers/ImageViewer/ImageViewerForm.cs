@@ -12,6 +12,9 @@ public partial class ImageViewerForm : Form
     private readonly List<string> _imagePaths;
     private int _currentIndex;
     private Image? _currentImage;
+    private string? _displayedImagePath;
+    private bool HasCurrentImage => _currentImage != null &&
+        string.Equals(_displayedImagePath, GetCurrentImagePath(), StringComparison.OrdinalIgnoreCase);
     private AnimatedImageSequence? _currentAnimation;
     private readonly System.Windows.Forms.Timer _animationTimer;
     private readonly System.Diagnostics.Stopwatch _animationClock = new();

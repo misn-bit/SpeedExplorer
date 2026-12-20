@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 
 namespace SpeedExplorer;
 
@@ -19,12 +18,6 @@ public partial class MainForm
     private void ExtractZipToFolder() => _archiveController.ExtractZipToFolder();
 
     private void CreateZipFromSelection() => _archiveController.CreateZipFromSelection();
-
-    private void ExtractZipWithProgress(string zipPath, string destination)
-        => _archiveController.ExtractZipWithProgress(zipPath, destination);
-
-    private void CreateZipWithProgress(string[] paths, string outputZipPath, CompressionLevel level)
-        => _archiveController.CreateZipWithProgress(paths, outputZipPath, level);
 
     private string GetWinRarPath() => _archiveController.GetWinRarPath();
 

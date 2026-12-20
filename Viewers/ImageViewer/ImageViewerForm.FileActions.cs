@@ -11,8 +11,12 @@ namespace SpeedExplorer;
 
 public partial class ImageViewerForm
 {
+    private readonly Font _tagLabelFont = new("Segoe UI", 7);
+
     private void UpdateTags(string path)
     {
+        foreach (Control control in _tagsPanel.Controls.Cast<Control>().ToArray())
+            control.Dispose();
         _tagsPanel.Controls.Clear();
         var tags = TagManager.Instance.GetTags(path);
 
@@ -24,7 +28,7 @@ public partial class ImageViewerForm
                 AutoSize = true,
                 BackColor = Color.FromArgb(60, 60, 60),
                 ForeColor = Color.LightGray,
-                Font = new Font("Segoe UI", 7),
+                Font = _tagLabelFont,
                 Padding = Scale(new Padding(5, 1, 5, 1)),
                 Margin = Scale(new Padding(0, 1, 4, 0))
             };

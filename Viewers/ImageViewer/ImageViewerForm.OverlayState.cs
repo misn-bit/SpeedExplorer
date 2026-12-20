@@ -29,7 +29,7 @@ public partial class ImageViewerForm
 
     private void RotateImageClockwise()
     {
-        if (_currentImage == null)
+        if (!HasCurrentImage)
             return;
 
         if (_currentAnimation != null)
@@ -39,7 +39,7 @@ public partial class ImageViewerForm
         }
         else
         {
-            _currentImage.RotateFlip(RotateFlipType.Rotate90FlipNone);
+            _currentImage!.RotateFlip(RotateFlipType.Rotate90FlipNone);
         }
 
         _rotationQuarterTurns = (_rotationQuarterTurns + 1) % 4;

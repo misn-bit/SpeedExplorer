@@ -313,9 +313,10 @@ public partial class MainForm
         // This prevents a fast navigation from attaching the size to the destination.
         _iconZoomController.CommitPendingZoomForLocationChange();
 
+        string navigationTabId = _tabsController.ActiveTabId;
         bool shouldFocusListView = !backgroundRefresh && ShouldFocusListView();
         NavigationDebugLogger.Log($"NAV#{navTraceId} ENTER");
-        _nav.IsNavigating = true;
+        _nav.BeginNavigation();
         _loadCts?.Cancel();
         _loadCts = new CancellationTokenSource();
         CancellationToken navigationToken = _loadCts.Token;
@@ -367,13 +368,13 @@ public partial class MainForm
             {
                 State.SortColumn = savedSort.Column;
                 State.SortDirection = savedSort.Direction;
-                if (State.SortColumn == SortColumn.Tags)
-                    State.TaggedFilesOnTop = true;
+                State.TaggedFilesOnTop = savedSort.TaggedOnTop;
             }
             else
             {
                 State.SortColumn = path == ThisPcPath ? SortColumn.DriveNumber : SortColumn.Name;
                 State.SortDirection = SortDirection.Ascending;
+                State.TaggedFilesOnTop = false;
             }
 
             // Update Window Title (Taskbar) and Status Bar
@@ -486,37 +487,6 @@ public partial class MainForm
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
 
             _tileViewController.ApplyViewModeForNavigation();
-
-            bool cacheIsSearchSnapshot = _pendingTabCacheIsSearchMode;
-            if (TryTakePendingTabCache(path, out var cachedItems, out var cachedAllItems))
-            {
-                NavigationDebugLogger.Log($"NAV#{navTraceId} CACHE_HIT count={cachedItems.Count} all={cachedAllItems.Count}");
-                bool updateIconSize = _smallIcons.ImageSize.Width != GetEffectiveIconSize(path);
-
-                State.AllItems = cachedAllItems;
-                State.Items = cachedItems;
-
-                if (path == ThisPcPath && !cacheIsSearchSnapshot)
-                    SetupDriveColumns(_listView);
-                else
-                    SetupFileColumns(_listView);
-
-                BindItemsToListView(navTraceId, cacheIsSearchSnapshot ? "NAVCACHE_SEARCH" : "NAVCACHE", path, pathsToSelect, totalSw, gcStart,
-                    backgroundRefresh: backgroundRefresh);
-                if (updateIconSize)
-                {
-                    EndNavigationFreezeVisual();
-                    try
-                    {
-                        await ApplyEffectiveIconSizeAfterNextPaintIfNeededAsync(path, navigationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
-                }
-                return;
-            }
 
             // If we are leaving "This PC", defer clearing until we have new items
             if (leavingThisPc)
@@ -677,6 +647,9 @@ public partial class MainForm
                 NavigationDebugLogger.Log($"NAV#{navTraceId} CANCELED totalMs={totalSw.ElapsedMilliseconds} current=\"{TraceText(State.CurrentPath)}\" items={State.Items.Count}");
                 LogGcDelta(navTraceId, "NAV", gcStart);
 
+                if (!string.Equals(navigationTabId, _tabsController.ActiveTabId, StringComparison.Ordinal))
+                    return;
+
                 // If cancelled but list is still empty, trigger a retry (common in background wake scenarios)
                 // But ONLY if we don't have a pending navigation waiting (which caused the cancel)
                 if ((State.Items.Count == 0 ||
@@ -694,6 +667,9 @@ public partial class MainForm
             {
                 NavigationDebugLogger.Log($"NAV#{navTraceId} ERROR totalMs={totalSw.ElapsedMilliseconds} message=\"{TraceText(ex.Message)}\"");
                 LogGcDelta(navTraceId, "NAV", gcStart);
+
+                if (!string.Equals(navigationTabId, _tabsController.ActiveTabId, StringComparison.Ordinal))
+                    return;
 
                 _statusLabel.Text = string.Format(Localization.T("status_error"), ex.Message);
                 // If load failed and list is empty, trigger a retry
@@ -761,7 +737,7 @@ public partial class MainForm
 
     private void ResetNavigationState()
     {
-        _nav.IsNavigating = false;
+        _nav.EndNavigation();
 
         var (pendingPath, pendingSelect, pendingBackgroundRefresh) = _nav.DequeuePending();
         if (!string.IsNullOrEmpty(pendingPath))
@@ -1473,24 +1449,5 @@ public partial class MainForm
             _iconLoadService.EnsureGenericIcon($"{prefix}image", ".jpg", false, s.UseSystemIcons);
     }
 
-    private bool TryTakePendingTabCache(string path, out List<FileItem> items, out List<FileItem> allItems)
-    {
-        items = null!;
-        allItems = null!;
 
-        if (string.IsNullOrWhiteSpace(_pendingTabCachePath))
-            return false;
-        if (!string.Equals(_pendingTabCachePath, path, StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (_pendingTabCacheItems == null || _pendingTabCacheAllItems == null)
-            return false;
-
-        items = _pendingTabCacheItems;
-        allItems = _pendingTabCacheAllItems;
-        _pendingTabCachePath = null;
-        _pendingTabCacheItems = null;
-        _pendingTabCacheAllItems = null;
-        _pendingTabCacheIsSearchMode = false;
-        return true;
-    }
 }

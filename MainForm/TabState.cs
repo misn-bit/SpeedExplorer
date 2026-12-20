@@ -15,7 +15,7 @@ internal sealed class TabState
     public SortDirection SortDirection { get; set; } = SortDirection.Ascending;
     public bool TaggedFilesOnTop { get; set; }
     public Dictionary<string, string> LastSelection { get; set; } = new();
-    public Dictionary<string, (SortColumn Column, SortDirection Direction)> FolderSortSettings { get; set; } = new();
+    public Dictionary<string, (SortColumn Column, SortDirection Direction, bool TaggedOnTop)> FolderSortSettings { get; set; } = new();
     public Stack<string> BackHistory { get; set; } = new();
     public Stack<string> ForwardHistory { get; set; } = new();
     public bool IsShellMode { get; set; }
@@ -24,7 +24,6 @@ internal sealed class TabState
     public int TopItemIndex { get; set; } = -1;
     public bool HasCachedSnapshot { get; set; }
     public string CachedPath { get; set; } = "";
-    public DateTime? CachedDirectoryWriteTimeUtc { get; set; }
     public List<FileItem>? CachedItems { get; set; }
     public List<FileItem>? CachedAllItems { get; set; }
     public bool IsPreloading { get; set; }

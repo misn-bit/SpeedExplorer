@@ -232,7 +232,7 @@ public partial class ImageViewerForm
 
     private async Task RunViewerOcrAsync(bool withTranslation)
     {
-        if (IsCurrentImageActivelyProcessing())
+        if (!HasCurrentImage || IsCurrentImageActivelyProcessing())
             return;
 
         if (_tagCts != null)

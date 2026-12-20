@@ -138,8 +138,6 @@ public class MoveOperation : FileOperation
         {
             if (!FileSystemService.ShellRename(current, Path.GetFileName(target), _ownerHandle, recordOperation: false))
                 throw new IOException("The moved item could not be renamed.");
-            try { TagManager.Instance.HandleRename(current, target); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
         }
         _pendingPath = null;
     }

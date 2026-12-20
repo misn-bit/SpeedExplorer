@@ -54,6 +54,7 @@ public partial class ImageViewerForm
 
             ResetImageAnnotationsIfNeeded(path);
             ReplaceCurrentImage(loadedImage);
+            _displayedImagePath = path;
             loadedImage = null; // Ownership has moved to the viewer.
 
             FitToWindow(allowUpscale: false);
@@ -74,6 +75,7 @@ public partial class ImageViewerForm
             DisposeLoadedImage(loadedImage);
             if (IsCurrentImageLoad(path, requestId))
             {
+                ClearFailedImage(path);
                 SetFileNameDisplay("Error: Format not supported");
                 _pictureBox.Invalidate();
             }
@@ -83,6 +85,7 @@ public partial class ImageViewerForm
             DisposeLoadedImage(loadedImage);
             if (IsCurrentImageLoad(path, requestId))
             {
+                ClearFailedImage(path);
                 SetFileNameDisplay($"Error: {ex.Message}");
                 _pictureBox.Invalidate();
             }
@@ -93,6 +96,16 @@ public partial class ImageViewerForm
                 _imageLoadCts = null;
             loadCts.Dispose();
         }
+    }
+
+    private void ClearFailedImage(string path)
+    {
+        ClearAnimationState();
+        _displayedImagePath = null;
+        ResetImageAnnotationsIfNeeded(path);
+        UpdateManualOcrUiState();
+        UpdateAiActionControlsState();
+        UpdateSavedCacheUiState();
     }
 
     private bool IsCurrentImageLoad(string path, int requestId)

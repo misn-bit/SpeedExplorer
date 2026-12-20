@@ -199,6 +199,7 @@ public partial class ImageViewerForm
         _imageFolderWatcher?.Dispose();
         _imageFolderWatcher = null;
         _animationTimer.Dispose();
+        _tagLabelFont.Dispose();
         base.OnFormClosed(e);
     }
 

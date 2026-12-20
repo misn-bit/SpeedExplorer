@@ -12,7 +12,7 @@ namespace SpeedExplorer;
 public partial class ImageViewerForm
 {
     private static string GetOcrOutputDirectory()
-        => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "OCR_output");
+        => Path.Combine(AppStorage.GetUserDataDirectory(), "OCR_output");
 
     private static string ComputeNormalizedPathHash(string imagePath)
     {
@@ -62,6 +62,9 @@ public partial class ImageViewerForm
     {
         yield return GetOcrCachePath(imagePath);
         yield return GetLegacyOcrCachePath(imagePath);
+        string portableDirectory = Path.Combine(AppContext.BaseDirectory, "OCR_output");
+        yield return Path.Combine(portableDirectory, Path.GetFileName(GetOcrCachePath(imagePath)));
+        yield return Path.Combine(portableDirectory, Path.GetFileName(GetLegacyOcrCachePath(imagePath)));
     }
 
     private static bool TryGetExistingOcrCachePath(string imagePath, out string cachePath)
@@ -221,7 +224,7 @@ public partial class ImageViewerForm
             envelope.TranslationLines = new List<string>();
             envelope.TranslationSavedUtcTicks = 0;
 
-            File.WriteAllText(cachePath, SerializeOcrCacheEnvelopeForDisk(envelope));
+            AppStorage.WriteTextToPath(cachePath, SerializeOcrCacheEnvelopeForDisk(envelope));
         }
         catch (Exception ex)
         {
@@ -270,7 +273,7 @@ public partial class ImageViewerForm
             if (string.IsNullOrWhiteSpace(envelope.TranslationFullText) && envelope.TranslationLines.Count > 0)
                 envelope.TranslationFullText = string.Join(Environment.NewLine, envelope.TranslationLines);
 
-            File.WriteAllText(cachePath, SerializeOcrCacheEnvelopeForDisk(envelope));
+            AppStorage.WriteTextToPath(cachePath, SerializeOcrCacheEnvelopeForDisk(envelope));
         }
         catch (Exception ex)
         {
@@ -316,9 +319,9 @@ public partial class ImageViewerForm
         _openSavedOcrFileBtn.Enabled = hasSaved;
         _clearOverlayBtn.Enabled = hasSaved && !currentImageActive;
         _deleteSavedTranslationBtn.Enabled = hasSavedTranslation && !currentImageActive;
-        _showSavedOcrCheck.Enabled = _currentImage != null;
+        _showSavedOcrCheck.Enabled = HasCurrentImage;
 
-        _showSavedTranslationCheck.Enabled = _showSavedOcrCheck.Checked && _savedTranslationForCurrentImage != null;
+        _showSavedTranslationCheck.Enabled = HasCurrentImage && _showSavedOcrCheck.Checked && _savedTranslationForCurrentImage != null;
     }
 
     private void OnShowSavedTranslationToggled()

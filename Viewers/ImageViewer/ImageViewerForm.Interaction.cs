@@ -24,11 +24,11 @@ public partial class ImageViewerForm
 
         if (e.Button == MouseButtons.Right)
         {
-            _contextOverlayBlockIndex = HitTestOverlayBlock(e.Location);
+            _contextOverlayBlockIndex = HasCurrentImage ? HitTestOverlayBlock(e.Location) : -1;
             return;
         }
 
-        if (_manualOcrDrawMode && e.Button == MouseButtons.Left)
+        if (_manualOcrDrawMode && HasCurrentImage && e.Button == MouseButtons.Left)
         {
             if (TryGetCurrentImageDisplayRect(out var imageRect) && imageRect.Contains(e.Location))
             {
@@ -43,7 +43,7 @@ public partial class ImageViewerForm
 
         if (e.Button == MouseButtons.Left)
         {
-            if (!IsCurrentImageActivelyProcessing() &&
+            if (HasCurrentImage && !IsCurrentImageActivelyProcessing() &&
                 TryHitTestOverlayManipulation(e.Location, out int blockIndex, out var dragMode))
             {
                 _overlayDragMode = dragMode;

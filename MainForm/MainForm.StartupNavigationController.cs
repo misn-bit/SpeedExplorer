@@ -111,7 +111,7 @@ public partial class MainForm
                         _owner._nav.FolderIconSizeOverrides.Clear();
                         foreach (var kvp in folderSettings.Settings)
                         {
-                            _owner._nav.FolderSortSettings[kvp.Key] = (kvp.Value.Column, kvp.Value.Direction);
+                            _owner._nav.FolderSortSettings[kvp.Key] = (kvp.Value.Column, kvp.Value.Direction, kvp.Value.TaggedFilesOnTop ?? kvp.Value.Column == SortColumn.Tags);
                             if (kvp.Value.IconSize is int iconSize && CanPersistFolderIconSizeForPath(kvp.Key))
                             {
                                 string key = NormalizeFolderIconSizePath(kvp.Key);
@@ -147,6 +147,7 @@ public partial class MainForm
                     {
                         Column = sort.Column,
                         Direction = sort.Direction,
+                        TaggedFilesOnTop = sort.TaggedOnTop,
                         IconSize = iconSize > 0 ? iconSize : null
                     };
                 }

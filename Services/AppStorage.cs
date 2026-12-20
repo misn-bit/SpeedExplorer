@@ -65,7 +65,7 @@ internal static class AppStorage
         }
     }
 
-    private static string GetUserDataDirectory()
+    internal static string GetUserDataDirectory()
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localAppData))

@@ -14,10 +14,25 @@ internal sealed class NavigationController
     public Stack<string> BackHistory { get; set; } = new();
     public Stack<string> ForwardHistory { get; set; } = new();
     public Dictionary<string, string> LastSelection { get; set; } = new();
-    public Dictionary<string, (SortColumn Column, SortDirection Direction)> FolderSortSettings { get; set; } = new();
+    public Dictionary<string, (SortColumn Column, SortDirection Direction, bool TaggedOnTop)> FolderSortSettings { get; set; } = new();
     public Dictionary<string, int> FolderIconSizeOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool IsNavigating { get; set; }
+    private TaskCompletionSource? _navigationIdle;
+    public bool IsNavigating => _navigationIdle != null;
+    public Task WhenNavigationIdle => _navigationIdle?.Task ?? Task.CompletedTask;
+
+    public void BeginNavigation()
+    {
+        _navigationIdle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public void EndNavigation()
+    {
+        var completion = _navigationIdle;
+        _navigationIdle = null;
+        completion?.TrySetResult();
+    }
+
     public string? PendingPath { get; private set; }
     public List<string>? PendingSelectPaths { get; private set; }
     public bool PendingBackgroundRefresh { get; private set; }
