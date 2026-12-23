@@ -44,8 +44,18 @@ public partial class MainForm
             // WinForms sometimes drops Alt in ProcessCmdKey. Prefer the real-time modifier state.
             var effective = NormalizeKeyData(keyData);
 
+            bool inInput =
+                _owner._searchBox.Focused ||
+                _owner._addressBar.ContainsFocus ||
+                (_owner._renameTextBox != null && _owner._renameTextBox.Focused) ||
+                (_owner._llmChatPanel != null && _owner._llmChatPanel.IsInputFocused);
+
             // Block destructive shortcuts in This PC (drives view), regardless of focus.
-            if (State.CurrentPath == ThisPcPath && !_owner.IsSearchMode)
+            // But not while an input has focus: Ctrl+V / Ctrl+X / Delete must reach the
+            // TextBox (e.g. pasting over the SelectAll() selection in the address bar).
+            // ProcessCmdKey runs before the focused control sees the key, so returning
+            // true here would silently swallow it.
+            if (State.CurrentPath == ThisPcPath && !_owner.IsSearchMode && !inInput)
             {
                 if (effective == (Keys.Control | Keys.X) ||
                     effective == (Keys.Control | Keys.V) ||
@@ -64,12 +74,6 @@ public partial class MainForm
                 ExecuteAction(earlyAction);
                 return true;
             }
-
-            bool inInput =
-                _owner._searchBox.Focused ||
-                _owner._addressBar.ContainsFocus ||
-                (_owner._renameTextBox != null && _owner._renameTextBox.Focused) ||
-                (_owner._llmChatPanel != null && _owner._llmChatPanel.IsInputFocused);
 
             // QuickLook is handled in ListView key handlers (Space down/up) so it can act like a "hold".
             if (TryGetBinding("QuickLook", out var quickLook) && effective == quickLook)
