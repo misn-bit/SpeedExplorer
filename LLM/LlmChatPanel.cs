@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace SpeedExplorer;
 
@@ -54,13 +55,14 @@ public sealed class ChatInputBar : Panel
 
     public ChatInputBar()
     {
+        var theme = SettingsTheme.Current;
         Dock = DockStyle.Bottom;
-        BackColor = Color.FromArgb(35, 35, 35);
+        BackColor = theme.WindowBackground;
 
         Status = new Label
         {
             Text = "Agent",
-            ForeColor = Color.Gray,
+            ForeColor = theme.ForegroundMuted,
             Font = new Font("Segoe UI", 9, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true
@@ -74,20 +76,20 @@ public sealed class ChatInputBar : Panel
             Text = GlyphFonts.TrashGlyph,
             Font = new Font(GlyphFonts.Family, 12f, FontStyle.Regular),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(28, 28, 28),
-            ForeColor = Color.FromArgb(200, 200, 200),
+            BackColor = theme.NeutralButtonBackground,
+            ForeColor = theme.Foreground,
             Cursor = Cursors.Hand,
             TextAlign = ContentAlignment.MiddleCenter
         };
         Clear.FlatAppearance.BorderSize = 1;
-        Clear.FlatAppearance.BorderColor = Color.FromArgb(78, 78, 78);
-        Clear.FlatAppearance.MouseOverBackColor = Color.FromArgb(44, 44, 44);
-        Clear.FlatAppearance.MouseDownBackColor = Color.FromArgb(20, 20, 20);
+        Clear.FlatAppearance.BorderColor = theme.Border;
+        Clear.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        Clear.FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
 
         Box = new LlmInputTextBox
         {
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.LightGray,
+            BackColor = theme.ControlBackground,
+            ForeColor = theme.Foreground,
             BorderStyle = BorderStyle.FixedSingle,
             Font = new Font("Segoe UI", 10)
         };
@@ -96,11 +98,13 @@ public sealed class ChatInputBar : Panel
         {
             Text = Localization.T("ai_send"),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(50, 50, 50),
-            ForeColor = Color.LightGray,
+            BackColor = theme.NeutralButtonBackground,
+            ForeColor = theme.Foreground,
             Cursor = Cursors.Hand
         };
-        Send.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 70);
+        Send.FlatAppearance.BorderColor = theme.Border;
+        Send.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        Send.FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
 
         ModelPicker = new LlmModelPickerButton();
         new ToolTip().SetToolTip(ModelPicker, Localization.T("model_picker_hint"));
@@ -113,6 +117,35 @@ public sealed class ChatInputBar : Panel
 
         // Last: assigning Height lays the panel out immediately, and that layout needs children.
         Height = Scale(BarHeightPx);
+        ApplyTheme(theme);
+    }
+
+    /// <summary>Applies the same palette as the rest of the main window.</summary>
+    public void ApplyTheme(SettingsTheme.Palette theme)
+    {
+        BackColor = theme.WindowBackground;
+        ForeColor = theme.Foreground;
+
+        Status.BackColor = theme.WindowBackground;
+        Status.ForeColor = theme.ForegroundMuted;
+
+        Clear.BackColor = theme.NeutralButtonBackground;
+        Clear.ForeColor = theme.Foreground;
+        Clear.FlatAppearance.BorderColor = theme.Border;
+        Clear.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        Clear.FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+
+        Box.BackColor = theme.ControlBackground;
+        Box.ForeColor = theme.Foreground;
+
+        Send.BackColor = theme.NeutralButtonBackground;
+        Send.ForeColor = theme.Foreground;
+        Send.FlatAppearance.BorderColor = theme.Border;
+        Send.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        Send.FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+
+        ModelPicker.ApplyTheme(theme);
+        Invalidate();
     }
 
     /// <summary>
@@ -195,12 +228,25 @@ public sealed class ChatInputBar : Panel
 /// </summary>
 public partial class LlmChatPanel : Panel
 {
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+    [DllImport("uxtheme.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hWnd, string? pszSubAppName, string? pszSubIdList);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hWnd, int attribute, ref int value, int size);
     private readonly LlmInputTextBox _inputBox;
     private readonly Button _sendButton;
     private readonly LlmModelPickerButton _modelPicker;
     private string _sendButtonDefaultText = "";
     private readonly Label _statusLabel;
     private readonly LlmService _llmService;
+    private SettingsTheme.Palette _theme = SettingsTheme.Current;
+    private string _statusText = "Agent";
+    private Color _statusColor = Color.Gray;
+
+    private sealed record TranscriptMessage(string Role, string Text, Color Color, bool ScanForMentions);
+    private readonly List<TranscriptMessage> _transcriptMessages = new();
 
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -259,7 +305,7 @@ public partial class LlmChatPanel : Panel
 
         this.Height = Scale(ChatInputBar.BarHeightPx);
         this.Dock = DockStyle.Bottom;
-        this.BackColor = Color.FromArgb(35, 35, 35);
+        this.BackColor = SettingsTheme.Current.WindowBackground;
         this.Padding = Padding.Empty; // Reset padding for custom layout
         this.Visible = AppSettings.Current.LlmEnabled;
 
@@ -268,7 +314,7 @@ public partial class LlmChatPanel : Panel
         {
             Height = Scale(8),
             Cursor = Cursors.SizeNS,
-            BackColor = Color.FromArgb(58, 58, 58),
+            BackColor = SettingsTheme.Current.Border,
             Visible = false
         };
         _resizeHandle.MouseDown += ResizeHandle_MouseDown;
@@ -287,8 +333,8 @@ public partial class LlmChatPanel : Panel
         _historyBox = new RichTextBox
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(30, 30, 30),
-            ForeColor = Color.LightGray,
+            BackColor = HistoryBackground(SettingsTheme.Current),
+            ForeColor = SettingsTheme.Current.Foreground,
             BorderStyle = BorderStyle.None,
             ReadOnly = true,
             Font = new Font("Segoe UI", 10),
@@ -337,8 +383,56 @@ public partial class LlmChatPanel : Panel
                 _overlayParent.Resize -= OverlayParent_Resize;
         };
 
+        ApplyTheme(SettingsTheme.Current);
         if (!HasAnyChatFocus())
             CollapsePanel();
+    }
+
+    /// <summary>Recolors the complete agent panel, including an already-visible transcript.</summary>
+    public void ApplyTheme(SettingsTheme.Palette theme)
+    {
+        if (IsDisposed)
+            return;
+
+        _theme = theme;
+        BackColor = theme.WindowBackground;
+        ForeColor = theme.Foreground;
+        _historyContainer.BackColor = HistoryBackground(theme);
+        _historyBox.BackColor = HistoryBackground(theme);
+        _historyBox.ForeColor = theme.Foreground;
+        _resizeHandle.BackColor = theme.Border;
+        _inputPanel.ApplyTheme(theme);
+
+        RebuildTranscript();
+        SetStatus(_statusText, _statusColor);
+        ApplyNativeTheme(theme);
+        Invalidate();
+    }
+
+    private static Color HistoryBackground(SettingsTheme.Palette theme) =>
+        theme.IsDark
+            ? Color.FromArgb(30, 30, 30) // Keep the existing dark transcript surface.
+            : Color.FromArgb(232, 236, 242); // Distinct from the white file list in light mode.
+
+    private void ApplyNativeTheme(SettingsTheme.Palette theme)
+    {
+        if (!_historyBox.IsHandleCreated)
+            return;
+
+        int darkMode = theme.IsDark ? 1 : 0;
+        SetWindowTheme(_historyBox.Handle, theme.IsDark ? "DarkMode_Explorer" : "Explorer", null);
+        DwmSetWindowAttribute(_historyBox.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
+    }
+
+    private void RebuildTranscript()
+    {
+        if (_historyBox.IsDisposed)
+            return;
+
+        _transcriptMentions.Clear();
+        _historyBox.Clear();
+        foreach (var message in _transcriptMessages)
+            AppendMessageCore(message);
     }
 
     private void ResizeHandle_MouseDown(object? sender, MouseEventArgs e)
@@ -447,10 +541,10 @@ public partial class LlmChatPanel : Panel
 
     private void ClearHistory()
     {
+        _transcriptMessages.Clear();
         _historyBox.Clear();
         _transcriptMentions.Clear();
-        _statusLabel.Text = "Agent";
-        _statusLabel.ForeColor = Color.Gray;
+        SetStatus("Agent", Color.Gray);
     }
 
     /// <param name="scanForMentions">
@@ -462,32 +556,57 @@ public partial class LlmChatPanel : Panel
         if (_historyBox.IsDisposed) return;
         if (_historyBox.InvokeRequired)
         {
-            try { _historyBox.BeginInvoke(new Action(() => AppendMessage(role, text, color))); }
+            try { _historyBox.BeginInvoke(new Action(() => AppendMessage(role, text, color, scanForMentions))); }
             catch (ObjectDisposedException) { }
             return;
         }
 
+        var message = new TranscriptMessage(role, text, color, scanForMentions);
+        _transcriptMessages.Add(message);
+        AppendMessageCore(message);
+    }
+
+    private void AppendMessageCore(TranscriptMessage message)
+    {
+        var theme = _theme;
+        Color bodyColor = theme.IsDark ? Color.LightGray : theme.Foreground;
+
         _historyBox.SelectionStart = _historyBox.TextLength;
         _historyBox.SelectionLength = 0;
 
-        _historyBox.SelectionColor = color;
+        _historyBox.SelectionColor = ThemedMessageColor(message.Color, theme);
         _historyBox.SelectionFont = new Font(_historyBox.Font, FontStyle.Bold);
-        _historyBox.AppendText($"{role}: ");
+        _historyBox.AppendText($"{message.Role}: ");
 
-        _historyBox.SelectionColor = Color.LightGray;
+        _historyBox.SelectionColor = bodyColor;
         _historyBox.SelectionFont = _historyBox.Font;
         int bodyStart = _historyBox.TextLength;
-        _historyBox.AppendText(text);
+        _historyBox.AppendText(message.Text);
 
-        if (scanForMentions)
-            AppendMentions(text, bodyStart);
+        if (message.ScanForMentions)
+            AppendMentions(message.Text, bodyStart);
 
         _historyBox.SelectionStart = _historyBox.TextLength;
         _historyBox.SelectionLength = 0;
-        _historyBox.SelectionColor = Color.LightGray;
+        _historyBox.SelectionColor = bodyColor;
         _historyBox.SelectionFont = _historyBox.Font;
         _historyBox.AppendText("\n\n");
         _historyBox.ScrollToCaret();
+    }
+
+    private static Color ThemedMessageColor(Color color, SettingsTheme.Palette theme)
+    {
+        if (theme.IsDark)
+            return color;
+        if (color == Color.LightGray)
+            return theme.Foreground;
+        if (color == Color.SkyBlue)
+            return theme.Accent;
+        if (color == Color.LightGreen)
+            return Color.FromArgb(0, 130, 70);
+        if (color == Color.OrangeRed)
+            return Color.FromArgb(196, 43, 28);
+        return color;
     }
 
     private void HookOverlayParent()
@@ -803,8 +922,25 @@ public partial class LlmChatPanel : Panel
     private void SetStatus(string text, Color color)
     {
         if (IsDisposed || _statusLabel.IsDisposed) return;
+        _statusText = text;
+        _statusColor = color;
         _statusLabel.Text = text;
-        _statusLabel.ForeColor = color;
+        _statusLabel.ForeColor = ThemedStatusColor(color, _theme);
+    }
+
+    private static Color ThemedStatusColor(Color color, SettingsTheme.Palette theme)
+    {
+        if (theme.IsDark)
+            return color;
+        if (color == Color.Gray)
+            return theme.ForegroundMuted;
+        if (color == Color.Cyan)
+            return theme.Accent;
+        if (color == Color.Goldenrod)
+            return Color.FromArgb(156, 87, 0);
+        if (color == Color.Orange || color == Color.OrangeRed)
+            return Color.FromArgb(196, 43, 28);
+        return color;
     }
 
     private async Task SendPromptCoreAsync(CancellationToken cancellationToken)

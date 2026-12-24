@@ -13,6 +13,11 @@ public sealed class LlmModelSelectorForm : Form
     [DllImport("uxtheme.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int SetWindowTheme(IntPtr hWnd, string? pszSubAppName, string? pszSubIdList);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hWnd, int attribute, ref int value, int size);
+
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
     private readonly LlmModelManager _service;
     private readonly string _apiUrl;
     private readonly LlmModelPurpose _purpose;
@@ -21,6 +26,7 @@ public sealed class LlmModelSelectorForm : Form
     private readonly Label _infoLabel;
     private readonly Label _statusLabel;
     private readonly ListView _modelList;
+    private readonly FlowLayoutPanel _buttonPanel;
     private readonly Button _refreshButton;
     private readonly Button _loadButton;
     private readonly Button _unloadButton;
@@ -31,16 +37,9 @@ public sealed class LlmModelSelectorForm : Form
 
     private List<LlmModelInfo> _models = new();
     private bool _busy;
+    private SettingsTheme.Palette _theme = SettingsTheme.Current;
 
     public string? SelectedModelId { get; private set; }
-
-    private static readonly Color Bg = Color.FromArgb(45, 45, 48);
-    private static readonly Color PanelBg = Color.FromArgb(37, 37, 40);
-    private static readonly Color ListBg = Color.FromArgb(30, 30, 32);
-    private static readonly Color Fg = Color.FromArgb(235, 235, 235);
-    private static readonly Color MutedFg = Color.FromArgb(170, 170, 170);
-    private static readonly Color BtnBg = Color.FromArgb(64, 64, 68);
-    private static readonly Color BtnPrimaryBg = Color.FromArgb(0, 120, 212);
 
     public LlmModelSelectorForm(
         LlmModelManager service,
@@ -58,6 +57,7 @@ public sealed class LlmModelSelectorForm : Form
         _requireVision = requireVision;
         _preferredModel = preferredModel;
         _showLoadUnloadControls = showLoadUnloadControls;
+        var theme = _theme;
 
         Text = title;
         StartPosition = FormStartPosition.CenterParent;
@@ -67,8 +67,8 @@ public sealed class LlmModelSelectorForm : Form
         ShowInTaskbar = false;
         Width = 920;
         Height = 540;
-        BackColor = Bg;
-        ForeColor = Fg;
+        BackColor = theme.WindowBackground;
+        ForeColor = theme.Foreground;
 
         _infoLabel = new Label
         {
@@ -76,8 +76,8 @@ public sealed class LlmModelSelectorForm : Form
             Height = 46,
             Padding = new Padding(10, 10, 10, 6),
             Text = infoText,
-            BackColor = PanelBg,
-            ForeColor = Fg
+            BackColor = theme.SubtleButtonBackground,
+            ForeColor = theme.Foreground
         };
 
         _statusLabel = new Label
@@ -85,8 +85,8 @@ public sealed class LlmModelSelectorForm : Form
             Dock = DockStyle.Bottom,
             Height = 24,
             Padding = new Padding(10, 4, 10, 0),
-            BackColor = PanelBg,
-            ForeColor = MutedFg,
+            BackColor = theme.SubtleButtonBackground,
+            ForeColor = theme.ForegroundMuted,
             Text = "Ready"
         };
 
@@ -97,8 +97,8 @@ public sealed class LlmModelSelectorForm : Form
             FullRowSelect = true,
             MultiSelect = false,
             HideSelection = false,
-            BackColor = ListBg,
-            ForeColor = Fg,
+            BackColor = theme.ListBackground,
+            ForeColor = theme.Foreground,
             BorderStyle = BorderStyle.FixedSingle
         };
         _modelList.Columns.Add("Model", 560);
@@ -114,8 +114,9 @@ public sealed class LlmModelSelectorForm : Form
             Height = 44,
             Padding = new Padding(10, 6, 10, 6),
             FlowDirection = FlowDirection.RightToLeft,
-            BackColor = PanelBg
+            BackColor = theme.SubtleButtonBackground
         };
+        _buttonPanel = buttonPanel;
 
         _cancelButton = new Button { Text = "Cancel", Width = 96 };
         _cancelButton.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
@@ -136,8 +137,8 @@ public sealed class LlmModelSelectorForm : Form
         {
             AutoSize = true,
             Text = BuildSetDefaultLabel(),
-            ForeColor = Fg,
-            BackColor = PanelBg,
+            ForeColor = theme.Foreground,
+            BackColor = theme.SubtleButtonBackground,
             Margin = new Padding(6, 10, 24, 0),
             Checked = false
         };
@@ -162,8 +163,45 @@ public sealed class LlmModelSelectorForm : Form
         Controls.Add(_statusLabel);
         Controls.Add(_infoLabel);
 
-        _modelList.HandleCreated += (s, e) => SetWindowTheme(_modelList.Handle, "DarkMode_Explorer", null);
+        _modelList.HandleCreated += (s, e) => ApplyNativeTheme(_theme);
         Shown += async (s, e) => await RefreshModelsAsync();
+        ApplyTheme(_theme);
+    }
+
+    /// <summary>Applies the main-window palette to the model selection dialog.</summary>
+    public void ApplyTheme(SettingsTheme.Palette theme)
+    {
+        _theme = theme;
+        BackColor = theme.WindowBackground;
+        ForeColor = theme.Foreground;
+        _infoLabel.BackColor = theme.SubtleButtonBackground;
+        _infoLabel.ForeColor = theme.Foreground;
+        _statusLabel.BackColor = theme.SubtleButtonBackground;
+        _statusLabel.ForeColor = theme.ForegroundMuted;
+        _modelList.BackColor = theme.ListBackground;
+        _modelList.ForeColor = theme.Foreground;
+        _buttonPanel.BackColor = theme.SubtleButtonBackground;
+        _setDefaultCheckBox.BackColor = theme.SubtleButtonBackground;
+        _setDefaultCheckBox.ForeColor = theme.Foreground;
+
+        foreach (Button button in new[] { _cancelButton, _useButton, _unloadButton, _loadButton, _refreshButton })
+        {
+            bool isPrimary = button.Tag is bool flag && flag;
+            StyleButton(button, isPrimary, theme);
+        }
+
+        ApplyNativeTheme(theme);
+        Invalidate();
+    }
+
+    private void ApplyNativeTheme(SettingsTheme.Palette theme)
+    {
+        if (!_modelList.IsHandleCreated)
+            return;
+
+        int darkMode = theme.IsDark ? 1 : 0;
+        SetWindowTheme(_modelList.Handle, theme.IsDark ? "DarkMode_Explorer" : "Explorer", null);
+        DwmSetWindowAttribute(_modelList.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
     }
 
     private LlmModelInfo? SelectedModel
@@ -410,14 +448,21 @@ public sealed class LlmModelSelectorForm : Form
         UpdateButtons();
     }
 
-    private static void StyleButton(Button button, bool isPrimary)
+    private void StyleButton(Button button, bool isPrimary, SettingsTheme.Palette? theme = null)
     {
+        theme ??= _theme;
+        button.Tag = isPrimary;
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = isPrimary ? Color.FromArgb(20, 132, 230) : Color.FromArgb(82, 82, 88);
-        button.FlatAppearance.MouseDownBackColor = isPrimary ? Color.FromArgb(0, 95, 175) : Color.FromArgb(54, 54, 58);
-        button.BackColor = isPrimary ? BtnPrimaryBg : BtnBg;
-        button.ForeColor = Color.White;
+        button.FlatAppearance.BorderColor = isPrimary ? theme.Accent : theme.Border;
+        button.FlatAppearance.MouseOverBackColor = isPrimary
+            ? (theme.IsDark ? Color.FromArgb(20, 132, 230) : Color.FromArgb(0, 103, 192))
+            : theme.ControlHoverBackground;
+        button.FlatAppearance.MouseDownBackColor = isPrimary
+            ? (theme.IsDark ? Color.FromArgb(0, 95, 175) : Color.FromArgb(0, 80, 150))
+            : theme.SubtleButtonBackground;
+        button.BackColor = isPrimary ? theme.Accent : theme.NeutralButtonBackground;
+        button.ForeColor = isPrimary ? Color.White : theme.Foreground;
         button.Cursor = Cursors.Hand;
     }
 

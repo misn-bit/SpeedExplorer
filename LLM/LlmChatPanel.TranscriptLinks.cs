@@ -54,8 +54,18 @@ public partial class LlmChatPanel
         return mentions;
     }
 
-    private static Color MentionColor(LlmMention mention) =>
-        mention.Kind == LlmMentionKind.Directory ? Color.FromArgb(120, 190, 255) : Color.FromArgb(140, 210, 140);
+    private Color MentionColor(LlmMention mention)
+    {
+        var theme = _theme;
+        if (theme.IsDark)
+            return mention.Kind == LlmMentionKind.Directory
+                ? Color.FromArgb(120, 190, 255)
+                : Color.FromArgb(140, 210, 140);
+
+        return mention.Kind == LlmMentionKind.Directory
+            ? theme.Accent
+            : Color.FromArgb(0, 130, 70);
+    }
 
     private void WireHistoryMouse()
     {

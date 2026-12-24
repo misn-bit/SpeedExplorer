@@ -201,6 +201,8 @@ public partial class MainForm
                 _owner._splitContainer.Panel2.BackColor = theme.ListBackground;
             }
 
+            _owner._llmChatPanel?.ApplyTheme(SettingsTheme.Current);
+
             if (_owner._pathLabel != null)
                 _owner._pathLabel.ForeColor = theme.ForegroundSecondary;
             if (_owner._statusLabel != null)

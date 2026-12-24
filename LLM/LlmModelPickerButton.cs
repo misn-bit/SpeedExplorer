@@ -18,15 +18,38 @@ namespace SpeedExplorer;
 /// </summary>
 public sealed class LlmModelPickerButton : Button
 {
-    private static readonly Color Bg = Color.FromArgb(28, 28, 28);
-    private static readonly Color Border = Color.FromArgb(78, 78, 78);
-    private static readonly Color HoverBg = Color.FromArgb(44, 44, 44);
-    private static readonly Color Fg = Color.FromArgb(205, 205, 205);
+    private enum MenuItemKind
+    {
+        Empty,
+        Header
+    }
 
-    private static readonly Color MenuBg = Color.FromArgb(32, 32, 32);
-    private static readonly Color MenuFg = Color.FromArgb(215, 215, 215);
-    private static readonly Color HeaderFg = Color.FromArgb(150, 180, 215);
-    private static readonly Color LoadedFg = Color.FromArgb(150, 200, 150);
+    private sealed class ModelMenuColorTable : ProfessionalColorTable
+    {
+        private readonly SettingsTheme.Palette _theme;
+
+        public ModelMenuColorTable(SettingsTheme.Palette theme) => _theme = theme;
+
+        public override Color MenuBorder => _theme.Border;
+        public override Color MenuItemSelected => _theme.ControlHoverBackground;
+        public override Color MenuItemSelectedGradientBegin => _theme.ControlHoverBackground;
+        public override Color MenuItemSelectedGradientEnd => _theme.ControlHoverBackground;
+        public override Color MenuItemPressedGradientBegin => _theme.ControlHoverBackground;
+        public override Color MenuItemPressedGradientEnd => _theme.ControlHoverBackground;
+        public override Color ImageMarginGradientBegin => _theme.WindowBackground;
+        public override Color ImageMarginGradientMiddle => _theme.WindowBackground;
+        public override Color ImageMarginGradientEnd => _theme.WindowBackground;
+        public override Color SeparatorDark => _theme.Border;
+        public override Color SeparatorLight => Color.Transparent;
+        public override Color ToolStripDropDownBackground => _theme.WindowBackground;
+    }
+
+    private sealed class ModelMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public ModelMenuRenderer(SettingsTheme.Palette theme)
+            : base(new ModelMenuColorTable(theme))
+        { }
+    }
 
     private sealed class Entry
     {
@@ -37,6 +60,7 @@ public sealed class LlmModelPickerButton : Button
     }
 
     private readonly List<Entry> _entries = new();
+    private SettingsTheme.Palette _theme = SettingsTheme.Current;
     private ContextMenuStrip? _modelMenu;
     private readonly Dictionary<string, string> _providerByModel = new(StringComparer.OrdinalIgnoreCase);
     private string _selectedModelId = "";
@@ -62,15 +86,16 @@ public sealed class LlmModelPickerButton : Button
 
     public LlmModelPickerButton()
     {
+        var theme = SettingsTheme.Current;
         FlatStyle = FlatStyle.Flat;
-        BackColor = Bg;
-        ForeColor = Fg;
+        BackColor = theme.NeutralButtonBackground;
+        ForeColor = theme.Foreground;
         Font = new Font("Segoe UI", 9);
         TextAlign = ContentAlignment.MiddleLeft;
         FlatAppearance.BorderSize = 1;
-        FlatAppearance.BorderColor = Border;
-        FlatAppearance.MouseOverBackColor = HoverBg;
-        FlatAppearance.MouseDownBackColor = Color.FromArgb(20, 20, 20);
+        FlatAppearance.BorderColor = theme.Border;
+        FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
         Cursor = Cursors.Hand;
         UseMnemonic = false;
 
@@ -86,7 +111,53 @@ public sealed class LlmModelPickerButton : Button
 
             ShowModelMenu();
         };
+        ApplyTheme(theme);
     }
+
+    /// <summary>Applies the main-window palette to the button and any open model menu.</summary>
+    public void ApplyTheme(SettingsTheme.Palette theme)
+    {
+        _theme = theme;
+        BackColor = theme.NeutralButtonBackground;
+        ForeColor = theme.Foreground;
+        FlatAppearance.BorderColor = theme.Border;
+        FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+        FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+
+        if (_modelMenu != null && !_modelMenu.IsDisposed)
+            ApplyMenuTheme(_modelMenu, theme);
+        Invalidate();
+    }
+
+    private static void ApplyMenuTheme(ContextMenuStrip menu, SettingsTheme.Palette theme)
+    {
+        menu.BackColor = theme.WindowBackground;
+        menu.ForeColor = theme.Foreground;
+        menu.Renderer = new ModelMenuRenderer(theme);
+
+        foreach (ToolStripItem item in menu.Items)
+        {
+            item.BackColor = theme.WindowBackground;
+            if (item is ToolStripLabel label)
+            {
+                label.ForeColor = label.Tag is MenuItemKind kind && kind == MenuItemKind.Header
+                    ? theme.ForegroundMuted
+                    : theme.Foreground;
+            }
+            else if (item is ToolStripMenuItem modelItem)
+            {
+                var entry = modelItem.Tag as Entry;
+                modelItem.ForeColor = entry?.IsLoaded == true ? LoadedForeground(theme) : theme.Foreground;
+            }
+            else if (item is ToolStripSeparator separator)
+            {
+                separator.BackColor = theme.Border;
+            }
+        }
+    }
+
+    private static Color LoadedForeground(SettingsTheme.Palette theme) =>
+        theme.IsDark ? Color.FromArgb(150, 200, 150) : Color.FromArgb(0, 130, 70);
 
     private int Scale(int pixels) => (int)(pixels * (DeviceDpi / 96.0));
 
@@ -186,12 +257,15 @@ public sealed class LlmModelPickerButton : Button
     /// <summary>Builds the grouped menu. Kept separate so tests can inspect it without showing it.</summary>
     public ContextMenuStrip BuildModelMenu()
     {
+        var theme = _theme;
         var menu = new ContextMenuStrip
         {
-            BackColor = MenuBg,
-            ForeColor = MenuFg,
+            BackColor = theme.WindowBackground,
+            ForeColor = theme.Foreground,
+            Renderer = new ModelMenuRenderer(theme),
             RenderMode = ToolStripRenderMode.ManagerRenderMode,
             AutoClose = true,
+            ShowImageMargin = false,
             Padding = new Padding(2, 3, 2, 3),
             MinimumSize = new Size(Scale(320), 0)
         };
@@ -203,7 +277,8 @@ public sealed class LlmModelPickerButton : Button
         {
             menu.Items.Add(new ToolStripLabel(Localization.T("model_picker_no_models"))
             {
-                ForeColor = MenuFg,
+                Tag = MenuItemKind.Empty,
+                ForeColor = theme.Foreground,
                 AutoSize = false,
                 Width = Math.Max(Scale(300), menu.Width - Scale(12)),
                 Padding = new Padding(6, 5, 6, 5)
@@ -216,13 +291,14 @@ public sealed class LlmModelPickerButton : Button
             if (entry.Header != null)
             {
                 if (!firstHeader)
-                    menu.Items.Add(new ToolStripSeparator { BackColor = MenuBg });
+                    menu.Items.Add(new ToolStripSeparator { BackColor = theme.Border });
 
                 // Labels rather than disabled items: a disabled menu item is repainted in the
                 // system grey no matter what ForeColor says, and headers need to stay legible.
                 menu.Items.Add(new ToolStripLabel(entry.Header)
                 {
-                    ForeColor = HeaderFg,
+                    Tag = MenuItemKind.Header,
+                    ForeColor = theme.ForegroundMuted,
                     Font = headerFont,
                     AutoSize = false,
                     Width = Math.Max(Scale(300), menu.Width - Scale(12)),
@@ -236,7 +312,7 @@ public sealed class LlmModelPickerButton : Button
             bool isCurrent = string.Equals(entry.ModelId, _selectedModelId, StringComparison.OrdinalIgnoreCase);
             var item = new ToolStripMenuItem($"{(entry.IsLoaded ? "● " : string.Empty)}{entry.ModelId}")
             {
-                ForeColor = entry.IsLoaded ? LoadedFg : MenuFg,
+                ForeColor = entry.IsLoaded ? LoadedForeground(theme) : theme.Foreground,
                 Checked = isCurrent,
                 CheckOnClick = false,
                 Tag = entry
