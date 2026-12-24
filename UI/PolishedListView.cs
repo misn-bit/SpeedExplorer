@@ -16,6 +16,11 @@ namespace SpeedExplorer
 
         public event EventHandler? ScrollActivity;
 
+        // Incremented at the start of every WM_PAINT, before the base
+        // ListView processes it. Owner-draw handlers can use this to tell
+        // apart two paint passes that draw the same row.
+        public int PaintGeneration { get; private set; }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
         {
@@ -82,6 +87,8 @@ namespace SpeedExplorer
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_PAINT)
+                PaintGeneration++;
             base.WndProc(ref m);
             if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL)
                 ScrollActivity?.Invoke(this, EventArgs.Empty);

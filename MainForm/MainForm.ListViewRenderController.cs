@@ -32,6 +32,15 @@ public partial class MainForm
         private readonly GdiCache _gdi = new();
         private BrowserState State => _owner.State;
 
+        // Last row fully painted by DrawItem, tagged with the WM_PAINT
+        // generation. DrawSubItem skips cells that DrawItem already drew
+        // in the same pass (see DrawItem).
+        private int _fullRowGeneration = -1;
+        private int _fullRowIndex = -1;
+
+        private int CurrentPaintGeneration() =>
+            _owner._listView is PolishedListView polished ? polished.PaintGeneration : -1;
+
         // Shared, immutable text layout specs (no color/font dependency, live for app lifetime).
         private static readonly StringFormat SfNear = CreateSf(StringAlignment.Near);
         private static readonly StringFormat SfCenter = CreateSf(StringAlignment.Center);
@@ -275,64 +284,155 @@ public partial class MainForm
             _ = sender;
             var drawItem = e.Item;
             if (drawItem == null)
+            {
+                // Nothing to draw from; at least keep the row background
+                // from showing through as an unpainted gap.
+                e.Graphics.FillRectangle(_gdi.Brush(_owner.ListBackColor), e.Bounds);
                 return;
+            }
 
-            // In Details view the native ListView can raise DrawItem during
-            // hover/drag without raising DrawSubItem. Keep the name visible,
-            // but constrain its paint to the name column so it cannot cover
-            // the other cells.
+            // Native Details-view hover tracking raises DrawItem (often
+            // followed by only the first DrawSubItem, or by none at all)
+            // inside WM_MOUSEMOVE, before our MouseMove handler updates
+            // _hoveredIndex and invalidates the row. A name-only paint in
+            // such a pass leaves the other columns unredrawn for a frame,
+            // which is the hover flicker. DrawItem is guaranteed to be
+            // called for a row in every paint pass, so paint the whole
+            // row here; DrawSubItem then skips cells already drawn in
+            // this same WM_PAINT (see _fullRowGeneration).
             bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
             int nameColumnIndex = isDriveView ? 1 : 0;
-            if (nameColumnIndex >= drawItem.SubItems.Count || nameColumnIndex >= _owner._listView.Columns.Count)
-                return;
+            bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
+            Color rowBackColor = GetRowBackColor(drawItem, e.ItemIndex, isProgressRow);
 
-            Rectangle nameBounds;
-            if (nameColumnIndex == 0)
+            int columnCount = Math.Min(drawItem.SubItems.Count, _owner._listView.Columns.Count);
+            bool paintedAll = columnCount > 0;
+            for (int col = 0; col < columnCount; col++)
             {
-                // LVM_GETSUBITEMRECT for subitem zero returns the parent
-                // item's bounds, which span the row in Details view.
-                nameBounds = new Rectangle(
-                    e.Bounds.X,
-                    e.Bounds.Y,
-                    _owner._listView.Columns[0].Width,
-                    e.Bounds.Height);
+                Rectangle cellBounds;
+                if (col == 0)
+                {
+                    // LVM_GETSUBITEMRECT for subitem zero returns the
+                    // parent item's bounds, which span the row.
+                    cellBounds = new Rectangle(
+                        e.Bounds.X, e.Bounds.Y,
+                        _owner._listView.Columns[0].Width, e.Bounds.Height);
+                }
+                else
+                {
+                    var rect = new NativeRect { Left = LvirBounds, Top = col };
+                    if (SendMessageGetSubItemRect(
+                            _owner._listView.Handle,
+                            LvmGetSubItemRect,
+                            (IntPtr)e.ItemIndex,
+                            ref rect) == IntPtr.Zero)
+                    {
+                        paintedAll = false;
+                        break;
+                    }
+                    cellBounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                }
+
+                DrawCell(
+                    e.Graphics, drawItem, col, cellBounds,
+                    drawItem.SubItems[col].Text,
+                    _owner._listView.Columns[col].TextAlign,
+                    isDriveView, nameColumnIndex, rowBackColor, isProgressRow);
+            }
+
+            if (paintedAll)
+            {
+                int generation = CurrentPaintGeneration();
+                if (generation >= 0)
+                {
+                    _fullRowGeneration = generation;
+                    _fullRowIndex = e.ItemIndex;
+                }
+            }
+        }
+
+        private Color GetRowBackColor(ListViewItem drawItem, int itemIndex, bool isProgressRow)
+        {
+            if (isProgressRow)
+                return _owner.ListBackColor;
+            if (drawItem.Selected)
+                return _owner._listView.Focused
+                    ? _owner.SelectionFocusedColor
+                    : _owner.SelectionUnfocusedColor;
+            if (itemIndex == _owner._dragDropController.HoverIndex)
+                return _owner.DropTargetBackColor;
+            if (itemIndex == _owner._hoveredIndex)
+                return _owner.HoverBackColor;
+            return _owner.ListBackColor;
+        }
+
+        private void DrawCell(
+            Graphics g,
+            ListViewItem drawItem,
+            int columnIndex,
+            Rectangle bounds,
+            string? subText,
+            HorizontalAlignment align,
+            bool isDriveView,
+            int nameColumnIndex,
+            Color rowBackColor,
+            bool isProgressRow)
+        {
+            if (columnIndex == nameColumnIndex)
+            {
+                // Keep the name fill within this cell, just like the
+                // other columns, so it cannot extend beyond the row.
+                DrawNameCell(
+                    g,
+                    drawItem,
+                    bounds,
+                    isDriveView ? (subText ?? "") : drawItem.Text,
+                    rowBackColor,
+                    isProgressRow);
+                return;
+            }
+
+            g.FillRectangle(_gdi.Brush(rowBackColor), bounds);
+
+            if (State.CurrentPath == ThisPcPath &&
+                columnIndex == ColumnIndex_DriveCapacity &&
+                drawItem.Tag is FileItem fi &&
+                (fi.Extension == ".drive" || fi.Extension == ".usb"))
+            {
+                var barRect = new Rectangle(bounds.X + 5, bounds.Y + 4, bounds.Width - 10, bounds.Height - 8);
+                g.FillRectangle(_gdi.Brush(_owner.HoverBackColor), barRect);
+
+                if (fi.Size > 0)
+                {
+                    double used = (double)(fi.Size - fi.FreeSpace);
+                    double total = fi.Size;
+                    double ratio = used / total;
+                    if (ratio > 1.0)
+                        ratio = 1.0;
+
+                    int fillWidth = (int)(barRect.Width * ratio);
+                    if (fillWidth < 1 && ratio > 0)
+                        fillWidth = 1;
+
+                    Color barColor = Color.LimeGreen;
+                    if (ratio > 0.90)
+                        barColor = Color.Red;
+                    else if (ratio > 0.75)
+                        barColor = Color.Yellow;
+
+                    g.FillRectangle(_gdi.Brush(barColor), new Rectangle(barRect.X, barRect.Y, fillWidth, barRect.Height));
+                }
+                g.DrawRectangle(_gdi.Pen(_owner.BorderSoftColor), barRect);
+            }
+            else if (State.CurrentPath != ThisPcPath && columnIndex == ColumnIndex_Tags)
+            {
+                DrawTags(g, bounds, subText, rowBackColor, drawItem.Selected);
             }
             else
             {
-                var nameRect = new NativeRect { Left = LvirBounds, Top = nameColumnIndex };
-                if (SendMessageGetSubItemRect(
-                        _owner._listView.Handle,
-                        LvmGetSubItemRect,
-                        (IntPtr)e.ItemIndex,
-                        ref nameRect) == IntPtr.Zero)
-                    return;
-                nameBounds = Rectangle.FromLTRB(nameRect.Left, nameRect.Top, nameRect.Right, nameRect.Bottom);
+                var textBounds = new Rectangle(bounds.X + 4, bounds.Y, bounds.Width - 8, bounds.Height);
+                g.DrawString(subText ?? "", _owner._listView.Font, _gdi.Brush(_owner.ForeColor_Dark), textBounds, GetSf(align));
             }
-
-            bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
-            Color rowBackColor = _owner.ListBackColor;
-            if (!isProgressRow && drawItem.Selected)
-            {
-                rowBackColor = _owner._listView.Focused
-                    ? _owner.SelectionFocusedColor
-                    : _owner.SelectionUnfocusedColor;
-            }
-            else if (!isProgressRow && e.ItemIndex == _owner._dragDropController.HoverIndex)
-            {
-                rowBackColor = _owner.DropTargetBackColor;
-            }
-            else if (!isProgressRow && e.ItemIndex == _owner._hoveredIndex)
-            {
-                rowBackColor = _owner.HoverBackColor;
-            }
-
-            DrawNameCell(
-                e.Graphics,
-                drawItem,
-                nameBounds,
-                drawItem.SubItems[nameColumnIndex].Text,
-                rowBackColor,
-                isProgressRow);
         }
 
         private void DrawNameCell(
@@ -447,103 +547,29 @@ public partial class MainForm
         public void DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
         {
             _ = sender;
-            bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
-
             var drawItem = e.Item;
             if (drawItem == null)
                 return;
 
-            bool isNameColumn = (!isDriveView && e.ColumnIndex == 0) || (isDriveView && e.ColumnIndex == 1);
-            Color rowBackColor = _owner.ListBackColor;
-            bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
-
-            if (isProgressRow)
-            {
-                rowBackColor = _owner.ListBackColor;
-            }
-            else if (drawItem.Selected)
-            {
-                rowBackColor = _owner._listView.Focused
-                    ? _owner.SelectionFocusedColor
-                    : _owner.SelectionUnfocusedColor;
-            }
-            else if (e.ItemIndex == _owner._dragDropController.HoverIndex)
-            {
-                rowBackColor = _owner.DropTargetBackColor;
-            }
-            else if (e.ItemIndex == _owner._hoveredIndex)
-            {
-                rowBackColor = _owner.HoverBackColor;
-            }
-
-            if (isNameColumn)
-            {
-                // Keep the name fill within this cell, just like the other
-                // columns, so it cannot extend beyond the final column.
-                DrawNameCell(
-                    e.Graphics,
-                    drawItem,
-                    e.Bounds,
-                    isDriveView ? (e.SubItem?.Text ?? "") : drawItem.Text,
-                    rowBackColor,
-                    isProgressRow);
+            // DrawItem already painted this whole row during this WM_PAINT;
+            // redrawing the cell would be identical work.
+            int generation = CurrentPaintGeneration();
+            if (generation >= 0 && generation == _fullRowGeneration && e.ItemIndex == _fullRowIndex)
                 return;
-            }
 
-            var fillRect = e.Bounds;
-
-            var b = _gdi.Brush(rowBackColor);
-            e.Graphics.FillRectangle(b, fillRect);
-
-            if (State.CurrentPath == ThisPcPath &&
-                e.ColumnIndex == ColumnIndex_DriveCapacity &&
-                drawItem.Tag is FileItem fi &&
-                (fi.Extension == ".drive" || fi.Extension == ".usb"))
-            {
-                var barRect = new Rectangle(e.Bounds.X + 5, e.Bounds.Y + 4, e.Bounds.Width - 10, e.Bounds.Height - 8);
-                var barBgBrush = _gdi.Brush(_owner.HoverBackColor);
-                e.Graphics.FillRectangle(barBgBrush, barRect);
-
-                if (fi.Size > 0)
-                {
-                    double used = (double)(fi.Size - fi.FreeSpace);
-                    double total = fi.Size;
-                    double ratio = used / total;
-                    if (ratio > 1.0)
-                        ratio = 1.0;
-
-                    int fillWidth = (int)(barRect.Width * ratio);
-                    if (fillWidth < 1 && ratio > 0)
-                        fillWidth = 1;
-
-                    var usageFillRect = new Rectangle(barRect.X, barRect.Y, fillWidth, barRect.Height);
-
-                    Color barColor = Color.LimeGreen;
-                    if (ratio > 0.90)
-                        barColor = Color.Red;
-                    else if (ratio > 0.75)
-                        barColor = Color.Yellow;
-
-                    var fillBrush = _gdi.Brush(barColor);
-                    e.Graphics.FillRectangle(fillBrush, usageFillRect);
-                }
-                var barPen = _gdi.Pen(_owner.BorderSoftColor);
-                e.Graphics.DrawRectangle(barPen, barRect);
-            }
-            else if (State.CurrentPath != ThisPcPath && e.ColumnIndex == ColumnIndex_Tags)
-            {
-                DrawTags(e.Graphics, e.Bounds, e.SubItem?.Text, rowBackColor, drawItem.Selected);
-            }
-            else
-            {
-                var text = e.SubItem?.Text ?? "";
-                var align = e.Header?.TextAlign ?? HorizontalAlignment.Left;
-                var sf = GetSf(align);
-
-                var textBrush = _gdi.Brush(_owner.ForeColor_Dark);
-                var textBounds = new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 8, e.Bounds.Height);
-                e.Graphics.DrawString(text, _owner._listView.Font, textBrush, textBounds, sf);
-            }
+            bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
+            bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
+            DrawCell(
+                e.Graphics,
+                drawItem,
+                e.ColumnIndex,
+                e.Bounds,
+                e.SubItem?.Text,
+                e.Header?.TextAlign ?? HorizontalAlignment.Left,
+                isDriveView,
+                isDriveView ? 1 : 0,
+                GetRowBackColor(drawItem, e.ItemIndex, isProgressRow),
+                isProgressRow);
         }
     }
 }

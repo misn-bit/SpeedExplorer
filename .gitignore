@@ -9,7 +9,7 @@ obj/
 .dotnet_cli/
 skills/
 .opencode/
-.pi/
+AGENTS.md
 
 # Local outputs
 publish_output/
