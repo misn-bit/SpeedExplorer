@@ -22,8 +22,11 @@ public partial class MainForm
             _tabStrip.Controls.Clear();
             _tabPanelsById.Clear();
 
-            int tabWidth = GetTabPanelWidth();
-            GetVisibleTabRange(out int startIndex, out int visibleCount);
+            var layout = ComputeTabStripLayout();
+            if (_tabOverflowButton != null) _tabOverflowButton.Visible = layout.ShowOverflow;
+            int tabWidth = layout.TabWidth;
+            int startIndex = layout.StartIndex;
+            int visibleCount = layout.VisibleCount;
             int endIndex = Math.Min(_tabs.Count, startIndex + visibleCount);
 
             for (int i = startIndex; i < endIndex; i++)
@@ -146,18 +149,20 @@ public partial class MainForm
                 ? $"... {tab.Title}"
                 : tab.Title;
 
+        private bool _syncingTabStripWidth;
+
         private void UpdateTabStripLayout()
         {
-            if (_tabStrip == null) return;
-            if (_windowButtonsPanel != null && _titleBar != null)
-            {
-                _tabStrip.Width = Math.Max(_owner.Scale(100), _titleBar.ClientSize.Width - _windowButtonsPanel.Width);
-            }
+            // SyncTabStripWidth assigns _tabStrip.Width, which raises Resize
+            // synchronously; the outer caller already recomputes with the
+            // fresh width, so a nested call must not rebuild mid-flight.
+            if (_syncingTabStripWidth || _tabStrip == null) return;
 
-            int tabWidth = GetTabPanelWidth();
-            bool showOverflow = ShouldShowTabOverflow();
-            if (_tabOverflowButton != null) _tabOverflowButton.Visible = showOverflow;
-            GetVisibleTabRange(out int visibleStartIndex, out int visibleCount);
+            var layout = ComputeTabStripLayout();
+            if (_tabOverflowButton != null) _tabOverflowButton.Visible = layout.ShowOverflow;
+            int tabWidth = layout.TabWidth;
+            int visibleStartIndex = layout.StartIndex;
+            int visibleCount = layout.VisibleCount;
             string? firstVisibleTabId = _tabs.Count > 0 ? _tabs[visibleStartIndex].Id : null;
 
             bool visibleTabsMatch = _tabPanelsById.Count == visibleCount;
@@ -206,60 +211,45 @@ public partial class MainForm
         }
 
         private bool ShouldShowTabOverflow()
+            => _tabStrip != null && ComputeTabStripLayout().ShowOverflow;
+
+        // Single source of truth for tab width / visible range / overflow.
+        // Tabs shrink toward the minimum width before any tab is folded
+        // into the overflow button; see TabStripLayout.
+        private TabStripLayout.Result ComputeTabStripLayout()
         {
-            if (_tabStrip == null) return false;
-            int count = _tabs.Count;
-            if (count <= 0) return false;
-            GetVisibleTabRange(out _, out int visibleCount);
-            return visibleCount < count;
+            if (_tabStrip == null)
+                return new TabStripLayout.Result(_owner.Scale(240), 0, _tabs.Count, false);
+
+            SyncTabStripWidth();
+            return TabStripLayout.Compute(
+                _tabStrip.ClientSize.Width,
+                _tabs.Count,
+                _activeTabIndex,
+                GetControlSlotWidth(_addTabButton),
+                GetControlSlotWidth(_tabOverflowButton),
+                _owner.Scale(105),
+                _owner.Scale(240),
+                _owner.Scale(1));
         }
 
-        private int GetTabPanelWidth()
+        private void SyncTabStripWidth()
         {
-            if (_tabStrip == null) return _owner.Scale(240);
-            int count = _tabs.Count;
-            if (count <= 0) return _owner.Scale(240);
-
-            int maxWidth = _owner.Scale(240);
-            int minWidth = _owner.Scale(105);
-            int available = Math.Max(0, _tabStrip.ClientSize.Width - GetTabActionsWidth() - _owner.Scale(1));
-            int perTab = available / count;
-            return Math.Max(minWidth, Math.Min(maxWidth, perTab));
-        }
-
-        private void GetVisibleTabRange(out int startIndex, out int visibleCount)
-        {
-            startIndex = 0;
-            visibleCount = _tabs.Count;
-            if (_tabStrip == null || _tabs.Count == 0) return;
-
-            int tabWidth = GetTabPanelWidth();
-            int tabSlot = tabWidth + _owner.Scale(1);
-            int available = Math.Max(0, _tabStrip.ClientSize.Width - GetTabActionsWidth() - _owner.Scale(1));
-            int maxVisible = Math.Max(1, available / tabSlot);
-
-            if (maxVisible >= _tabs.Count)
-            {
-                visibleCount = _tabs.Count;
-                startIndex = 0;
+            if (_syncingTabStripWidth || _tabStrip == null || _windowButtonsPanel == null || _titleBar == null)
                 return;
+            _syncingTabStripWidth = true;
+            try
+            {
+                _tabStrip.Width = Math.Max(_owner.Scale(100), _titleBar.ClientSize.Width - _windowButtonsPanel.Width);
             }
-
-            visibleCount = maxVisible;
-            int half = maxVisible / 2;
-            startIndex = _activeTabIndex - half;
-            if (startIndex < 0) startIndex = 0;
-            if (startIndex + visibleCount > _tabs.Count)
-                startIndex = _tabs.Count - visibleCount;
+            finally
+            {
+                _syncingTabStripWidth = false;
+            }
         }
 
-        private int GetTabActionsWidth()
-        {
-            int width = 0;
-            if (_addTabButton != null) width += _addTabButton.Width + _addTabButton.Margin.Horizontal;
-            if (_tabOverflowButton != null) width += _tabOverflowButton.Width + _tabOverflowButton.Margin.Horizontal;
-            return width;
-        }
+        private static int GetControlSlotWidth(Control? control)
+            => control == null ? 0 : control.Width + control.Margin.Horizontal;
 
         private void ShowTabOverflowMenu()
         {
