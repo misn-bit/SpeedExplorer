@@ -551,10 +551,17 @@ public partial class MainForm
             if (drawItem == null)
                 return;
 
-            // DrawItem already painted this whole row during this WM_PAINT;
-            // redrawing the cell would be identical work.
+            // DrawItem already painted this whole row during this WM_PAINT,
+            // but native comctl32 draws selection/focus decorations between
+            // the DrawItem and DrawSubItem phases. For selected, focused,
+            // hovered, or drop-target rows those decorations must be
+            // repainted over (as before), so only skip the redraw for
+            // plain rows, where DrawItem's paint is pixel-identical.
             int generation = CurrentPaintGeneration();
-            if (generation >= 0 && generation == _fullRowGeneration && e.ItemIndex == _fullRowIndex)
+            bool decorated = drawItem.Selected || drawItem.Focused ||
+                e.ItemIndex == _owner._hoveredIndex ||
+                e.ItemIndex == _owner._dragDropController.HoverIndex;
+            if (!decorated && generation >= 0 && generation == _fullRowGeneration && e.ItemIndex == _fullRowIndex)
                 return;
 
             bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
