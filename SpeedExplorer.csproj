@@ -9,7 +9,7 @@
     <AssemblyName>SpeedExplorer</AssemblyName>
     <RootNamespace>SpeedExplorer</RootNamespace>
     <ApplicationIcon>Icons\app_icon_2.ico</ApplicationIcon>
-    <Version>0.3.1-dev</Version>
+    <Version>0.3.1</Version>
     <Copyright>Copyright © 2026 misnichek (MIT License)</Copyright>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
