@@ -45,6 +45,17 @@ public sealed class ImageViewerThemeTests
         => Assert.True(ImageViewerTheme.ForPreset(null).IsDark);
 
     [Fact]
+    public void HoverAndPressedAreDistinctFromControlBackground()
+    {
+        foreach (var palette in new[] { ImageViewerTheme.Dark, ImageViewerTheme.Light })
+        {
+            Assert.NotEqual(palette.ControlBackground, palette.ControlHoverBackground);
+            Assert.NotEqual(palette.ControlBackground, palette.ControlPressedBackground);
+            Assert.NotEqual(palette.ControlHoverBackground, palette.ControlPressedBackground);
+        }
+    }
+
+    [Fact]
     public void LightPalette_TextStaysReadableOnEverySurface()
     {
         var palette = ImageViewerTheme.Light;

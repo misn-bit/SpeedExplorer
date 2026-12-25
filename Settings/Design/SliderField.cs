@@ -50,6 +50,23 @@ internal sealed class SliderField : Control, IRowControl
         Invalidate();
     }
 
+    /// <summary>Range set by <see cref="Configure"/>.</summary>
+    public int Minimum => _min;
+    public int Maximum => _max;
+
+    /// <summary>When false, the track spans the full width and no value readout is drawn (the caller shows the value elsewhere).</summary>
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool ShowValueLabel { get; set; } = true;
+
+    /// <summary>When true, the background is painted with <see cref="BackColor"/> (the surface the slider sits on) instead of the settings card color.</summary>
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UseBackColor { get; set; }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+        => e.Graphics.Clear(UseBackColor ? BackColor : Theme.Current.Card);
+
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Value
@@ -89,7 +106,7 @@ internal sealed class SliderField : Control, IRowControl
     {
         float r = ThumbRadius * s;
         float h = 4f * s;
-        float w = Math.Max(1f, Width - LabelW() - 2f * r);
+        float w = Math.Max(1f, Width - (ShowValueLabel ? LabelW() : 0f) - 2f * r);
         return new RectangleF(r, Height / 2f - h / 2f, w, h);
     }
 
@@ -105,8 +122,6 @@ internal sealed class SliderField : Control, IRowControl
         float t = Math.Clamp((x - track.Left) / track.Width, 0f, 1f);
         SetValue(_min + (int)Math.Round(t * (_max - _min)));
     }
-
-    protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Theme.Current.Card);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -151,9 +166,12 @@ internal sealed class SliderField : Control, IRowControl
         }
         g.SmoothingMode = SmoothingMode.Default;
 
-        int lw = (int)LabelW();
-        var label = new Rectangle(Width - lw, 0, lw, Height);
-        TextRenderer.DrawText(g, $"{_value}{_suffix}", Font, label, p.Text, LabelFlags);
+        if (ShowValueLabel)
+        {
+            int lw = (int)LabelW();
+            var label = new Rectangle(Width - lw, 0, lw, Height);
+            TextRenderer.DrawText(g, $"{_value}{_suffix}", Font, label, p.Text, LabelFlags);
+        }
     }
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }

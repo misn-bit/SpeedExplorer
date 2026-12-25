@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using SpeedExplorer.Design;
 
 namespace SpeedExplorer;
 
@@ -73,7 +74,10 @@ public partial class ImageViewerForm
 
         _zoomLabel = new Label { Text = "100%", AutoSize = false, Size = new Size(Scale(48), ControlButtonHeight), ForeColor = ImageViewerTheme.Current.Foreground, Font = new Font("Segoe UI", 8), TextAlign = ContentAlignment.MiddleCenter };
 
-        _zoomSlider = new TrackBar { Minimum = 1, Maximum = 1000, Value = 100, Width = Scale(150), TickStyle = TickStyle.None, AutoSize = true, TickFrequency = 50, BackColor = ImageViewerTheme.Current.ChromeBackground };
+        // Same slider as in Settings (rounded track, accent fill, disc thumb):
+        // the native TrackBar turned its thumb black on hover and had no theme colors.
+        _zoomSlider = new SliderField { ShowValueLabel = false, UseBackColor = true, BackColor = ImageViewerTheme.Current.ChromeBackground, Size = new Size(Scale(300), ControlButtonHeight) };
+        _zoomSlider.Configure(1, 1000, 1, 100, "%");
         _zoomSlider.ValueChanged += (s, e) =>
         {
             if (_suppressZoomSliderEvent)

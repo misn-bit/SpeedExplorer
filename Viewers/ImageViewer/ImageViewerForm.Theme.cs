@@ -37,7 +37,8 @@ public partial class ImageViewerForm
         _fileNameLabel.ForeColor = theme.Foreground;
         _indexLabel.ForeColor = IsLightTheme(theme) ? theme.ForegroundMuted : Color.Gray;
         _zoomLabel.ForeColor = theme.Foreground;
-        _zoomSlider.BackColor = theme.ChromeBackground;
+        _zoomSlider.BackColor = theme.ChromeBackground; // match the control panel it sits on (was the lighter card color)
+        _zoomSlider.Invalidate();
         _aiPanel.BackColor = theme.PanelBackground;
         _aiStatusLabel.ForeColor = theme.ForegroundMuted;
         _aiOutputBox.BackColor = theme.FieldBackground;
@@ -71,7 +72,7 @@ public partial class ImageViewerForm
             // Hover/pressed colors are set only by CreateButton, so they must be
             // refreshed here too, otherwise they keep the previous theme's colors.
             button.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
-            button.FlatAppearance.MouseDownBackColor = theme.ControlHoverBackground;
+            button.FlatAppearance.MouseDownBackColor = theme.ControlPressedBackground;
         }
         _abortBtn.ForeColor = theme.Danger;
         _cancelCurrentJobBtn.ForeColor = theme.Danger;
@@ -83,8 +84,9 @@ public partial class ImageViewerForm
         _closeBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 17, 35);
         _maximizeBtn.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
         _minimizeBtn.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
-        _maximizeBtn.FlatAppearance.MouseDownBackColor = theme.ControlHoverBackground;
-        _minimizeBtn.FlatAppearance.MouseDownBackColor = theme.ControlHoverBackground;
+        _maximizeBtn.FlatAppearance.MouseDownBackColor = theme.ControlPressedBackground;
+        _minimizeBtn.FlatAppearance.MouseDownBackColor = theme.ControlPressedBackground;
+        _closeBtn.FlatAppearance.MouseDownBackColor = Color.FromArgb(232, 17, 35);
         _closeBtn.ForeColor = theme.Foreground;
         _maximizeBtn.ForeColor = theme.Foreground;
         _minimizeBtn.ForeColor = theme.Foreground;
@@ -119,7 +121,7 @@ public partial class ImageViewerForm
             {
                 BorderSize = 0,
                 MouseOverBackColor = _theme.ControlHoverBackground,
-                MouseDownBackColor = _theme.ControlHoverBackground
+                MouseDownBackColor = _theme.ControlPressedBackground
             }
         };
     }
@@ -139,6 +141,7 @@ public partial class ImageViewerForm
         };
         btn.FlatAppearance.BorderSize = 0;
         btn.FlatAppearance.MouseOverBackColor = _theme.ControlHoverBackground;
+        btn.FlatAppearance.MouseDownBackColor = _theme.ControlPressedBackground;
 
         var tt = new ToolTip();
         tt.SetToolTip(btn, tooltip);

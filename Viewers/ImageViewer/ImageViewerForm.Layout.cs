@@ -36,7 +36,7 @@ public partial class ImageViewerForm
         _fullscreenBtn.Size = new Size(Scale(40), ControlButtonHeight);
         _aiToggleBtn.Size = new Size(Scale(42), ControlButtonHeight);
         _zoomLabel.Size = new Size(Scale(48), ControlButtonHeight);
-        _zoomSlider.Width = Scale(150);
+        _zoomSlider.Width = Scale(300); // 2x the old 150: 1-100% must be usable, not ~10% of the travel
         UpdateAiPanelLayoutForDpi();
         foreach (Control tag in _tagsPanel.Controls)
         {
@@ -121,7 +121,7 @@ public partial class ImageViewerForm
 
         int w = _controlPanel.ClientSize.Width;
         int centerButtonY = Math.Max(Scale(1), (_controlPanel.ClientSize.Height - ControlButtonHeight) / 2);
-        int sliderHeight = _zoomSlider.PreferredSize.Height;
+        int sliderHeight = _zoomSlider.Height;
         int sliderY = ((_controlPanel.ClientSize.Height - sliderHeight) / 2) + ZoomSliderVisualOffsetY;
         sliderY = Math.Clamp(sliderY, Scale(1), Math.Max(Scale(1), _controlPanel.ClientSize.Height - _zoomSlider.Height - Scale(1)));
         int spacing = Scale(6);

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
+using SpeedExplorer.Design;
 
 namespace SpeedExplorer;
 
@@ -36,7 +37,7 @@ public partial class ImageViewerForm : Form
     private string _fileNameFullText = string.Empty;
     private readonly ToolTip _nameTooltip = new();
     private FlowLayoutPanel _tagsPanel = null!;
-    private TrackBar _zoomSlider = null!;
+    private SliderField _zoomSlider = null!;
     private Label _zoomLabel = null!;
     private Panel _aiPanel = null!;
     private FlowLayoutPanel _aiActionRow = null!;
