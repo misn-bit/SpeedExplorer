@@ -18,7 +18,7 @@ public partial class ImageViewerForm
         Size = new Size(savedWidth, savedHeight);
         MinimumSize = new Size(Scale(400), Scale(300));
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = BackColor_Dark;
+        BackColor = ImageViewerTheme.Current.Background;
         KeyPreview = true;
         DoubleBuffered = true;
         FormBorderStyle = FormBorderStyle.None;
@@ -29,7 +29,7 @@ public partial class ImageViewerForm
         {
             Dock = DockStyle.Top,
             Height = TitleBarHeight,
-            BackColor = TitleBarColor,
+            BackColor = ImageViewerTheme.Current.ChromeBackground,
             Padding = Scale(new Padding(8, 0, 0, 0))
         };
         // Manual double-click handling matching MainForm
@@ -56,7 +56,7 @@ public partial class ImageViewerForm
         _titleLabel = new Label
         {
             Text = "Image Viewer",
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 9, FontStyle.Bold),
             AutoSize = false,
             AutoEllipsis = true,
@@ -110,7 +110,7 @@ public partial class ImageViewerForm
         _pictureBox = new PictureBox
         {
             Dock = DockStyle.Fill,
-            BackColor = BackColor_Dark,
+            BackColor = ImageViewerTheme.Current.Background,
             SizeMode = PictureBoxSizeMode.Zoom
         };
         _pictureBox.Paint += PictureBox_Paint;
@@ -126,7 +126,7 @@ public partial class ImageViewerForm
         _contentPanel = new Panel
         {
             Dock = DockStyle.Fill,
-            BackColor = BackColor_Dark
+            BackColor = ImageViewerTheme.Current.Background
         };
 
     }

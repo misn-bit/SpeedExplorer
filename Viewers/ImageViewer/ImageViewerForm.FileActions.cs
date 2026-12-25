@@ -26,8 +26,8 @@ public partial class ImageViewerForm
             {
                 Text = tag,
                 AutoSize = true,
-                BackColor = Color.FromArgb(60, 60, 60),
-                ForeColor = Color.LightGray,
+                BackColor = _theme.ControlBackground,
+                ForeColor = _theme.ForegroundSecondary,
                 Font = _tagLabelFont,
                 Padding = Scale(new Padding(5, 1, 5, 1)),
                 Margin = Scale(new Padding(0, 1, 4, 0))
@@ -35,7 +35,7 @@ public partial class ImageViewerForm
 
             tagLabel.Paint += (s, e) =>
             {
-                using var p = new Pen(Color.FromArgb(80, 80, 80));
+                using var p = new Pen(_theme.Border);
                 e.Graphics.DrawRectangle(p, 0, 0, tagLabel.Width - 1, tagLabel.Height - 1);
             };
 
@@ -54,9 +54,9 @@ public partial class ImageViewerForm
     {
         var menu = new ContextMenuStrip
         {
-            Renderer = new DarkToolStripRenderer(),
+            Renderer = _theme.IsDark ? new DarkToolStripRenderer() : new LightToolStripRenderer(),
             ShowImageMargin = false,
-            BackColor = Color.FromArgb(30, 30, 30)
+            BackColor = _theme.PanelBackground
         };
         _editOverlayBlockMenuItem = new ToolStripMenuItem("Edit OCR/Translation Box", null, (s, e) => EditContextOverlayBlock())
         {

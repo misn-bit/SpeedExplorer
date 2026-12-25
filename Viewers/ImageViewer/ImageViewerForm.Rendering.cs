@@ -54,8 +54,12 @@ public partial class ImageViewerForm
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         try
         {
-            using var badgeBrush = new SolidBrush(Color.FromArgb(220, 20, 20, 20));
-            using var badgeBorder = new Pen(Color.FromArgb(220, 125, 198, 255), 1f);
+            using var badgeBrush = new SolidBrush(_theme.IsDark
+                ? Color.FromArgb(220, 20, 20, 20)
+                : Color.FromArgb(220, 255, 255, 255));
+            using var badgeBorder = new Pen(_theme.IsDark
+                ? Color.FromArgb(220, 125, 198, 255)
+                : Color.FromArgb(220, 0, 120, 212), 1f);
             float badgeFontPx = Math.Clamp(9f * _zoomLevel, 8f, 16f);
             using var badgeFont = new Font("Segoe UI", badgeFontPx, FontStyle.Bold, GraphicsUnit.Pixel);
             using var textFormat = new StringFormat

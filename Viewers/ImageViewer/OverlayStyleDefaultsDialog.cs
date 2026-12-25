@@ -35,8 +35,8 @@ internal sealed class OverlayStyleDefaultsDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        BackColor = Color.FromArgb(30, 30, 30);
-        ForeColor = Color.Gainsboro;
+        BackColor = OverlayDialogTheme.Current.WindowBackground;
+        ForeColor = OverlayDialogTheme.Current.Foreground;
         Font = new Font("Segoe UI", 9);
 
         var layout = new TableLayoutPanel
@@ -120,8 +120,8 @@ internal sealed class OverlayStyleDefaultsDialog : Form
             Dock = DockStyle.Left,
             Width = 180,
             DropDownStyle = ComboBoxStyle.DropDownList,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro
+            BackColor = OverlayDialogTheme.Current.FieldBackground,
+            ForeColor = OverlayDialogTheme.Current.Foreground
         };
         combo.Items.AddRange(vertical
             ? new object[] { "Default", "Top", "Center", "Bottom" }
@@ -171,7 +171,7 @@ internal sealed class OverlayStyleDefaultsDialog : Form
             Text = text,
             AutoSize = true,
             Checked = value,
-            ForeColor = Color.Gainsboro,
+            ForeColor = OverlayDialogTheme.Current.Foreground,
             BackColor = Color.Transparent,
             Margin = new Padding(0, 0, 10, 0)
         };
@@ -256,8 +256,8 @@ internal sealed class OverlayStyleDefaultsDialog : Form
             Minimum = 0,
             Maximum = 100,
             Value = AlphaToPercent(argb.HasValue ? Color.FromArgb(argb.Value).A : DefaultBoxFillColor.A),
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro
+            BackColor = OverlayDialogTheme.Current.FieldBackground,
+            ForeColor = OverlayDialogTheme.Current.Foreground
         };
 
     private static int AlphaToPercent(int alpha)
@@ -271,8 +271,8 @@ internal sealed class OverlayStyleDefaultsDialog : Form
         if (!argb.HasValue)
         {
             button.Text = "Default";
-            button.BackColor = Color.FromArgb(60, 60, 60);
-            button.ForeColor = Color.Gainsboro;
+            button.BackColor = OverlayDialogTheme.Current.ButtonBackground;
+            button.ForeColor = OverlayDialogTheme.Current.Foreground;
             return;
         }
 
@@ -290,7 +290,7 @@ internal sealed class OverlayStyleDefaultsDialog : Form
             Text = text,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.TopLeft,
-            ForeColor = Color.Gainsboro
+            ForeColor = OverlayDialogTheme.Current.Foreground
         }, 0, row);
     }
 
@@ -302,7 +302,7 @@ internal sealed class OverlayStyleDefaultsDialog : Form
             Width = 105,
             Height = 28,
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(60, 60, 60),
-            ForeColor = Color.Gainsboro
+            BackColor = OverlayDialogTheme.Current.ButtonBackground,
+            ForeColor = OverlayDialogTheme.Current.Foreground
         };
 }

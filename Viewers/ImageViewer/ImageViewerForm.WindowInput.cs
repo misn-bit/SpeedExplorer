@@ -133,28 +133,6 @@ public partial class ImageViewerForm
         Focus();
     }
 
-    private Button CreateWindowButton(string text, string tooltip)
-    {
-        var btn = new Button
-        {
-            Text = text,
-            Size = new Size(Scale(46), TitleBarHeight),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.Transparent,
-            ForeColor = ForeColor_Dark,
-            Font = new Font("Segoe UI", 9),
-            Cursor = Cursors.Hand,
-            Margin = new Padding(0)
-        };
-        btn.FlatAppearance.BorderSize = 0;
-        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(60, 60, 60);
-
-        var tt = new ToolTip();
-        tt.SetToolTip(btn, tooltip);
-
-        return btn;
-    }
-
     protected override void WndProc(ref Message m)
     {
         const int WM_NCHITTEST = 0x84;
@@ -247,7 +225,7 @@ public partial class ImageViewerForm
 
         _cornerCloseHover = hover;
         _closeBtn.BackColor = hover ? Color.FromArgb(232, 17, 35) : Color.Transparent;
-        _closeBtn.ForeColor = ForeColor_Dark;
+        _closeBtn.ForeColor = _theme.Foreground;
     }
 
     private bool IsPointInCornerCloseHitZone(Point clientPoint)

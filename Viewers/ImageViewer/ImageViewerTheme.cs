@@ -1,0 +1,76 @@
+using System;
+using System.Drawing;
+
+namespace SpeedExplorer;
+
+/// <summary>
+/// Dark/light palettes for the image viewer. The dark palette reproduces the
+/// viewer's previous hard-coded colors exactly; the light palette mirrors the
+/// main window's light theme (see MainForm.ThemeController) so the viewer
+/// matches the rest of the app. The active variant follows
+/// <see cref="AppSettings.MainThemePreset"/>, like every other surface.
+/// </summary>
+internal static class ImageViewerTheme
+{
+    public sealed class Palette
+    {
+        public required bool IsDark { get; init; }
+        public required Color Background { get; init; }           // Form, content panel and image viewport
+        public required Color ChromeBackground { get; init; }     // Title bar and bottom control panel
+        public required Color PanelBackground { get; init; }      // AI side panel and context menus
+        public required Color ControlBackground { get; init; }    // Flat buttons and tag chips
+        public required Color ControlHoverBackground { get; init; }
+        public required Color ControlActiveBackground { get; init; } // Toggled-on flat buttons
+        public required Color Foreground { get; init; }
+        public required Color ForegroundSecondary { get; init; }
+        public required Color ForegroundMuted { get; init; }      // Status and index labels
+        public required Color FieldBackground { get; init; }      // Text fields and output box
+        public required Color Danger { get; init; }               // Abort / cancel buttons
+        public required Color Border { get; init; }               // Window frame and tag outlines
+        public required Color Accent { get; init; }
+    }
+
+    public static readonly Palette Dark = new()
+    {
+        IsDark = true,
+        Background = Color.FromArgb(20, 20, 20),
+        ChromeBackground = Color.FromArgb(25, 25, 25),
+        PanelBackground = Color.FromArgb(28, 28, 28),
+        ControlBackground = Color.FromArgb(60, 60, 60),
+        ControlHoverBackground = Color.FromArgb(60, 60, 60),
+        ControlActiveBackground = Color.FromArgb(78, 78, 78),
+        Foreground = Color.FromArgb(240, 240, 240),
+        ForegroundSecondary = Color.FromArgb(220, 220, 220),
+        ForegroundMuted = Color.FromArgb(180, 180, 180),
+        FieldBackground = Color.FromArgb(45, 45, 45),
+        Danger = Color.Salmon,
+        Border = Color.FromArgb(60, 60, 60),
+        Accent = Color.FromArgb(0, 120, 212)
+    };
+
+    public static readonly Palette Light = new()
+    {
+        IsDark = false,
+        Background = Color.FromArgb(255, 255, 255),
+        ChromeBackground = Color.FromArgb(232, 232, 236),
+        PanelBackground = Color.FromArgb(244, 244, 247),
+        ControlBackground = Color.FromArgb(226, 231, 238),
+        ControlHoverBackground = Color.FromArgb(216, 227, 240),
+        ControlActiveBackground = Color.FromArgb(241, 246, 252),
+        Foreground = Color.FromArgb(32, 32, 32),
+        ForegroundSecondary = Color.FromArgb(60, 60, 60),
+        ForegroundMuted = Color.FromArgb(110, 110, 110),
+        FieldBackground = Color.FromArgb(255, 255, 255),
+        Danger = Color.FromArgb(196, 43, 28),
+        Border = Color.FromArgb(198, 200, 206),
+        Accent = Color.FromArgb(0, 120, 212)
+    };
+
+    /// <summary>Resolves a palette from a stored theme preset name ("Light" is light; anything else is dark).</summary>
+    public static Palette ForPreset(string? preset)
+        => string.Equals(preset, "Light", StringComparison.OrdinalIgnoreCase) ? Light : Dark;
+
+    public static bool IsDarkTheme => ForPreset(AppSettings.Current.MainThemePreset).IsDark;
+
+    public static Palette Current => ForPreset(AppSettings.Current.MainThemePreset);
+}

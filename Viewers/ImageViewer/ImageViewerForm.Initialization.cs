@@ -37,11 +37,11 @@ public partial class ImageViewerForm
             if (_isFullscreen)
                 return;
 
-            using var p = new Pen(Color.FromArgb(60, 60, 60));
+            using var p = new Pen(ImageViewerTheme.Current.Border);
             e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
         };
 
-        ApplyAiPanelToggleVisualState();
+        ApplyTheme();
         LayoutControls();
         ApplySavedWindowState();
         UpdateLayoutForDpi();

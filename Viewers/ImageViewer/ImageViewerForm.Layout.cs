@@ -165,21 +165,6 @@ public partial class ImageViewerForm
         LayoutInfoControls();
     }
 
-    private Button CreateButton(string text, int width)
-    {
-        return new Button
-        {
-            Text = text,
-            Size = new Size(width, ControlButtonHeight),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(60, 60, 60),
-            ForeColor = ForeColor_Dark,
-            Font = new Font("Segoe UI", 8),
-            Cursor = Cursors.Hand,
-            FlatAppearance = { BorderSize = 0 }
-        };
-    }
-
     private void LayoutInfoControls()
     {
         if (_infoContainer.Width <= 0 || _infoContainer.Height <= 0)

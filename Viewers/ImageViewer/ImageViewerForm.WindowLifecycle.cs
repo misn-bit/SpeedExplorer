@@ -112,6 +112,13 @@ public partial class ImageViewerForm
         Invalidate();
     }
 
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        // Pick up a theme change made in Settings while this window was open.
+        ApplyTheme();
+    }
+
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);

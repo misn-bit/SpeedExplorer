@@ -13,7 +13,7 @@ public partial class ImageViewerForm
         {
             Dock = DockStyle.Right,
             Width = Scale(360),
-            BackColor = Color.FromArgb(28, 28, 28),
+            BackColor = ImageViewerTheme.Current.PanelBackground,
             Padding = Scale(new Padding(8)),
             Visible = false
         };
@@ -48,15 +48,15 @@ public partial class ImageViewerForm
         {
             AutoSize = true,
             Text = "Translate to:",
-            ForeColor = Color.FromArgb(220, 220, 220),
+            ForeColor = ImageViewerTheme.Current.ForegroundSecondary,
             Font = new Font("Segoe UI", 8),
             Location = new Point(Scale(2), Scale(6))
         };
         _targetLanguageBox = new TextBox
         {
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro,
+            BackColor = ImageViewerTheme.Current.FieldBackground,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             Text = string.IsNullOrWhiteSpace(_settings.ImageViewerTargetLanguage)
                 ? "English"
@@ -77,15 +77,15 @@ public partial class ImageViewerForm
         {
             AutoSize = true,
             Text = "Source hint:",
-            ForeColor = Color.FromArgb(220, 220, 220),
+            ForeColor = ImageViewerTheme.Current.ForegroundSecondary,
             Font = new Font("Segoe UI", 8),
             Location = new Point(Scale(2), Scale(6))
         };
         _sourceLanguageHintBox = new TextBox
         {
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro,
+            BackColor = ImageViewerTheme.Current.FieldBackground,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             Text = _settings.ImageViewerSourceLanguageHint ?? "",
             Location = new Point(Scale(86), Scale(3)),
@@ -104,15 +104,15 @@ public partial class ImageViewerForm
         {
             AutoSize = true,
             Text = "OCR hint:",
-            ForeColor = Color.FromArgb(220, 220, 220),
+            ForeColor = ImageViewerTheme.Current.ForegroundSecondary,
             Font = new Font("Segoe UI", 8),
             Location = new Point(Scale(2), Scale(6))
         };
         _ocrHintBox = new TextBox
         {
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro,
+            BackColor = ImageViewerTheme.Current.FieldBackground,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             Text = _settings.ImageViewerOcrHint ?? "",
             Location = new Point(Scale(86), Scale(3)),
@@ -134,15 +134,15 @@ public partial class ImageViewerForm
         {
             AutoSize = true,
             Text = "Context:",
-            ForeColor = Color.FromArgb(220, 220, 220),
+            ForeColor = ImageViewerTheme.Current.ForegroundSecondary,
             Font = new Font("Segoe UI", 8),
             Location = new Point(Scale(2), Scale(6))
         };
         _translationContextHintBox = new TextBox
         {
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(45, 45, 45),
-            ForeColor = Color.Gainsboro,
+            BackColor = ImageViewerTheme.Current.FieldBackground,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             Text = _settings.ImageViewerTranslationContextHint ?? "",
             Location = new Point(Scale(86), Scale(3)),
@@ -169,7 +169,7 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "Max effort translate",
             Checked = _settings.ImageViewerManualMaxEffortTranslation,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), 0, 0)
@@ -191,7 +191,7 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "OCR reasoning",
             Checked = _settings.ImageViewerOcrReasoningEnabled,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), Scale(12), 0)
@@ -201,7 +201,7 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "Translation reasoning",
             Checked = _settings.ImageViewerTranslationReasoningEnabled,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), 0, 0)
@@ -223,18 +223,18 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "Show boxes",
             Checked = _settings.ImageViewerOverlayBoxesVisible,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = Scale(new Padding(0, 5, 8, 0))
         };
         _copyResultBtn = CreateButton("Copy", Scale(56));
         _abortBtn = CreateButton("Abort", Scale(56));
-        _abortBtn.ForeColor = Color.Salmon;
+        _abortBtn.ForeColor = ImageViewerTheme.Current.Danger;
         _abortBtn.Visible = false;
         _abortBtn.Click += (s, e) => AbortAi();
         _cancelCurrentJobBtn = CreateButton("Cancel Job", Scale(78));
-        _cancelCurrentJobBtn.ForeColor = Color.Salmon;
+        _cancelCurrentJobBtn.ForeColor = ImageViewerTheme.Current.Danger;
         _cancelCurrentJobBtn.Visible = false;
         _cancelCurrentJobBtn.Click += (s, e) => CancelAiJobForCurrentImage();
 
@@ -258,7 +258,7 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "Show saved OCR",
             Checked = _settings.ImageViewerShowSavedOcr,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), Scale(10), 0)
@@ -268,7 +268,7 @@ public partial class ImageViewerForm
             AutoSize = true,
             Text = "Show saved translation",
             Checked = _settings.ImageViewerShowSavedTranslation,
-            ForeColor = ForeColor_Dark,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 8),
             BackColor = Color.Transparent,
             Margin = new Padding(0, Scale(3), 0, 0)
@@ -297,7 +297,7 @@ public partial class ImageViewerForm
         {
             Dock = DockStyle.Top,
             Height = Scale(20),
-            ForeColor = Color.FromArgb(180, 180, 180),
+            ForeColor = ImageViewerTheme.Current.ForegroundMuted,
             Font = new Font("Segoe UI", 8),
             Text = "AI ready",
             TextAlign = ContentAlignment.MiddleLeft,
@@ -311,8 +311,8 @@ public partial class ImageViewerForm
             DetectUrls = false,
             WordWrap = true,
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(35, 35, 35),
-            ForeColor = Color.FromArgb(230, 230, 230),
+            BackColor = ImageViewerTheme.Current.FieldBackground,
+            ForeColor = ImageViewerTheme.Current.Foreground,
             Font = new Font("Segoe UI", 9),
             HideSelection = false
         };

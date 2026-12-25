@@ -22,8 +22,8 @@ public partial class ImageViewerForm
 
     private void ApplyAiPanelToggleVisualState()
     {
-        _aiToggleBtn.BackColor = _aiPanel.Visible ? Color.FromArgb(78, 78, 78) : Color.FromArgb(60, 60, 60);
-        _aiToggleBtn.ForeColor = _aiPanel.Visible ? Color.White : ForeColor_Dark;
+        _aiToggleBtn.BackColor = _aiPanel.Visible ? _theme.ControlActiveBackground : _theme.ControlBackground;
+        _aiToggleBtn.ForeColor = _aiPanel.Visible ? _theme.Foreground : _theme.Foreground;
     }
 
     private void ToggleManualOcrDrawMode()
@@ -53,8 +53,8 @@ public partial class ImageViewerForm
         bool canEdit = HasCurrentImage && !IsCurrentImageActivelyProcessing();
         _drawOcrBoxBtn.Enabled = canEdit;
         _clearManualOcrBoxesBtn.Enabled = canEdit && _pendingManualOcrRegions.Count > 0;
-        _drawOcrBoxBtn.BackColor = _manualOcrDrawMode ? Color.FromArgb(78, 78, 78) : Color.FromArgb(60, 60, 60);
-        _drawOcrBoxBtn.ForeColor = _manualOcrDrawMode ? Color.White : ForeColor_Dark;
+        _drawOcrBoxBtn.BackColor = _manualOcrDrawMode ? _theme.ControlActiveBackground : _theme.ControlBackground;
+        _drawOcrBoxBtn.ForeColor = _theme.Foreground;
         _pictureBox.Cursor = _manualOcrDrawMode ? Cursors.Cross : Cursors.Default;
     }
 
