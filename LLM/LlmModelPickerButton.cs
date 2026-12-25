@@ -18,6 +18,12 @@ namespace SpeedExplorer;
 /// </summary>
 public sealed class LlmModelPickerButton : Button
 {
+    private static readonly Color DarkButtonBg = Color.FromArgb(28, 28, 28);
+    private static readonly Color DarkButtonBorder = Color.FromArgb(78, 78, 78);
+    private static readonly Color DarkButtonHover = Color.FromArgb(44, 44, 44);
+    private static readonly Color DarkButtonFg = Color.FromArgb(205, 205, 205);
+    private static readonly Color DarkButtonPressed = Color.FromArgb(20, 20, 20);
+
     private enum MenuItemKind
     {
         Empty,
@@ -88,14 +94,14 @@ public sealed class LlmModelPickerButton : Button
     {
         var theme = SettingsTheme.Current;
         FlatStyle = FlatStyle.Flat;
-        BackColor = theme.NeutralButtonBackground;
-        ForeColor = theme.Foreground;
+        BackColor = theme.IsDark ? DarkButtonBg : theme.NeutralButtonBackground;
+        ForeColor = theme.IsDark ? DarkButtonFg : theme.Foreground;
         Font = new Font("Segoe UI", 9);
         TextAlign = ContentAlignment.MiddleLeft;
         FlatAppearance.BorderSize = 1;
-        FlatAppearance.BorderColor = theme.Border;
-        FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
-        FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+        FlatAppearance.BorderColor = theme.IsDark ? DarkButtonBorder : theme.Border;
+        FlatAppearance.MouseOverBackColor = theme.IsDark ? DarkButtonHover : theme.ControlHoverBackground;
+        FlatAppearance.MouseDownBackColor = theme.IsDark ? DarkButtonPressed : theme.SubtleButtonBackground;
         Cursor = Cursors.Hand;
         UseMnemonic = false;
 
@@ -114,15 +120,26 @@ public sealed class LlmModelPickerButton : Button
         ApplyTheme(theme);
     }
 
-    /// <summary>Applies the main-window palette to the button and any open model menu.</summary>
+    /// <summary>Applies the light palette or the original dark button styling to the picker.</summary>
     public void ApplyTheme(SettingsTheme.Palette theme)
     {
         _theme = theme;
-        BackColor = theme.NeutralButtonBackground;
-        ForeColor = theme.Foreground;
-        FlatAppearance.BorderColor = theme.Border;
-        FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
-        FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+        if (theme.IsDark)
+        {
+            BackColor = DarkButtonBg;
+            ForeColor = DarkButtonFg;
+            FlatAppearance.BorderColor = DarkButtonBorder;
+            FlatAppearance.MouseOverBackColor = DarkButtonHover;
+            FlatAppearance.MouseDownBackColor = DarkButtonPressed;
+        }
+        else
+        {
+            BackColor = theme.NeutralButtonBackground;
+            ForeColor = theme.Foreground;
+            FlatAppearance.BorderColor = theme.Border;
+            FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
+            FlatAppearance.MouseDownBackColor = theme.SubtleButtonBackground;
+        }
 
         if (_modelMenu != null && !_modelMenu.IsDisposed)
             ApplyMenuTheme(_modelMenu, theme);
