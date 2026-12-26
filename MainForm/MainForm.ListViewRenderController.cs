@@ -301,7 +301,11 @@ public partial class MainForm
             bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
             bool underCursor = IsUnderCursor(e.Bounds);
             Color rowBackColor = GetRowBackColor(drawItem, e.ItemIndex, isProgressRow, underCursor);
-
+            if (underCursor)
+            {
+                _owner._lastCursorHoverIndex = e.ItemIndex;
+                _owner._hoveredIndex = e.ItemIndex;
+            }
             int columnCount = Math.Min(drawItem.SubItems.Count, _owner._listView.Columns.Count);
             for (int col = 0; col < columnCount; col++)
             {
@@ -559,6 +563,11 @@ public partial class MainForm
             // judged from the cursor, not _hoveredIndex, which is stale
             // in hot-item and post-scroll passes.
             bool underCursor = IsUnderCursor(e.Bounds);
+            if (underCursor)
+            {
+                _owner._lastCursorHoverIndex = e.ItemIndex;
+                _owner._hoveredIndex = e.ItemIndex;
+            }
             bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
             bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
             DrawCell(

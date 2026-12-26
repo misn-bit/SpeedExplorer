@@ -118,6 +118,9 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private int _lastSearchIndex = -1;
     private LlmChatPanel? _llmChatPanel;
     private int _hoveredIndex = -1;
+    // Last row painted as hover by DrawItem/DrawSubItem via IsUnderCursor.
+    // Tracked so scroll paints can clear it when it leaves the cursor.
+    internal int _lastCursorHoverIndex = -1;
     private const string SidebarSeparatorTag = "SEPARATOR";
     private const string SidebarPinnedNodeName = "PINNED";
     private bool _pendingClearFromThisPc = false;

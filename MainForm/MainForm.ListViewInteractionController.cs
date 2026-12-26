@@ -79,6 +79,9 @@ public partial class MainForm
             _owner._iconLoadService?.ResetVisiblePriorities();
             _scrollIdleTimer.Stop();
             _scrollIdleTimer.Start();
+            // Clear any row painted hover via IsUnderCursor during the
+            // scroll repaint that no longer sits under the cursor.
+            try { _owner.BeginInvoke((Action)(() => RefreshHoverFromCursor())); } catch { }
         }
 
         public bool IsScrollInteractionActive => _scrollInProgress;
@@ -953,16 +956,10 @@ public partial class MainForm
         public void MouseWheel(object? sender, MouseEventArgs e)
         {
             _ = sender;
-            int oldHover = _owner._hoveredIndex;
-            if (oldHover != -1)
-            {
-                _owner._hoveredIndex = -1;
-                InvalidateListItem(oldHover);
-                try { _owner._listView.Update(); } catch { }
-            }
-
-            // Re-evaluate hover after wheel scroll settles to avoid one-frame stale hover flicker.
-            _owner.BeginInvoke((Action)(() => RefreshHoverFromCursor()));
+            // Refresh synchronously: each notch must clear the row that was
+            // painted hover by IsUnderCursor during the scroll repaint and
+            // re-paint only the row now under the cursor.
+            RefreshHoverFromCursor();
         }
 
         private void RefreshHoverFromCursor()
@@ -978,12 +975,19 @@ public partial class MainForm
 
                 var hit = _owner._listView.HitTest(pt);
                 int newHover = hit.Item != null ? hit.Item.Index : -1;
-                if (newHover == _owner._hoveredIndex)
+                if (newHover == _owner._hoveredIndex && newHover == _owner._lastCursorHoverIndex)
                     return;
 
                 int oldHover = _owner._hoveredIndex;
                 _owner._hoveredIndex = newHover;
                 InvalidateHoverTransition(oldHover, _owner._hoveredIndex);
+                // Also clear any row painted hover via IsUnderCursor during
+                // scroll repaints but no longer under the cursor.
+                if (_owner._lastCursorHoverIndex != -1 && _owner._lastCursorHoverIndex != newHover)
+                {
+                    InvalidateListItem(_owner._lastCursorHoverIndex);
+                    _owner._lastCursorHoverIndex = -1;
+                }
                 try { _owner._listView.Update(); } catch { }
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
