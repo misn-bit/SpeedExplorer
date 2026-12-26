@@ -79,9 +79,6 @@ public partial class MainForm
             _owner._iconLoadService?.ResetVisiblePriorities();
             _scrollIdleTimer.Stop();
             _scrollIdleTimer.Start();
-            // Clear any row painted hover via IsUnderCursor during the
-            // scroll repaint that no longer sits under the cursor.
-            try { _owner.BeginInvoke((Action)(() => RefreshHoverFromCursor())); } catch { }
         }
 
         public bool IsScrollInteractionActive => _scrollInProgress;
@@ -668,6 +665,9 @@ public partial class MainForm
             _rowIconBindings.Clear();
             _cacheSource = null;
             _viewportQueuePending = false;
+            // An index from the old rows means nothing for the new ones. Every
+            // caller repaints the whole list afterwards.
+            _owner._hoveredIndex = -1;
         }
 
         private void RemoveCachedListRow(int index)
@@ -919,21 +919,12 @@ public partial class MainForm
                 var hit = _owner._listView.HitTest(e.Location);
                 int newHover = hit.Item != null ? hit.Item.Index : -1;
 
-                if (newHover != _owner._hoveredIndex)
-                {
-                    int oldHover = _owner._hoveredIndex;
-                    _owner._hoveredIndex = newHover;
-                    InvalidateHoverTransition(oldHover, _owner._hoveredIndex);
-                    // Force the repaint now so the native hot-item frame
-                    // (DrawItem + only the first DrawSubItem) is never
-                    // displayed before the correct full repaint.
-                    try { _owner._listView.Update(); } catch { }
-                }
+                SetHoveredIndex(newHover);
             }
             catch (ArgumentOutOfRangeException)
             {
                 // WinForms ListView.HitTest can internally crash with index -1 in some resize/virtual scenarios.
-                _owner._hoveredIndex = -1;
+                SetHoveredIndex(-1);
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
         }
@@ -953,16 +944,17 @@ public partial class MainForm
             }
         }
 
-        public void MouseWheel(object? sender, MouseEventArgs e)
-        {
-            _ = sender;
-            // Refresh synchronously: each notch must clear the row that was
-            // painted hover by IsUnderCursor during the scroll repaint and
-            // re-paint only the row now under the cursor.
-            RefreshHoverFromCursor();
-        }
-
-        private void RefreshHoverFromCursor()
+        // Caution: this is a hard-won fix for the hover flicker and the
+        // scroll hover leftover. It runs before every list repaint, so when
+        // rows move under a still cursor (scrolling, new folder) the
+        // highlight is right in that same frame. Hover is updated only
+        // through SetHoveredIndex, and there is deliberately no MouseWheel
+        // handler for hover: earlier versions that refreshed hover on wheel
+        // events, or that painted hover from the cursor during a scroll,
+        // left stray gray rows behind. If a change here seems needed,
+        // please check with the user first and explain what is wrong and
+        // why the change is safe, rather than editing it directly.
+        public void SyncHoverBeforePaint()
         {
             if (_owner._listView == null || _owner._listView.IsDisposed || !_owner._listView.IsHandleCreated)
                 return;
@@ -974,23 +966,30 @@ public partial class MainForm
                     return;
 
                 var hit = _owner._listView.HitTest(pt);
-                int newHover = hit.Item != null ? hit.Item.Index : -1;
-                if (newHover == _owner._hoveredIndex && newHover == _owner._lastCursorHoverIndex)
-                    return;
-
-                int oldHover = _owner._hoveredIndex;
-                _owner._hoveredIndex = newHover;
-                InvalidateHoverTransition(oldHover, _owner._hoveredIndex);
-                // Also clear any row painted hover via IsUnderCursor during
-                // scroll repaints but no longer under the cursor.
-                if (_owner._lastCursorHoverIndex != -1 && _owner._lastCursorHoverIndex != newHover)
-                {
-                    InvalidateListItem(_owner._lastCursorHoverIndex);
-                    _owner._lastCursorHoverIndex = -1;
-                }
-                try { _owner._listView.Update(); } catch { }
+                SetHoveredIndex(hit.Item != null ? hit.Item.Index : -1, repaintNow: false);
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+        }
+
+        // Moves the hover highlight and repaints both the old and new row.
+        // Caution: keep this as the single place that changes _hoveredIndex
+        // and invalidates the old and new rows. Changing hover state inside
+        // a paint handler, or updating it from the cursor position during a
+        // scroll, was tried before and caused the flicker to return. If a
+        // change here seems needed, please check with the user first and
+        // explain what is wrong and why the change is safe, rather than
+        // editing it directly.
+        private void SetHoveredIndex(int index, bool repaintNow = true)
+        {
+            int oldHover = _owner._hoveredIndex;
+            if (index == oldHover)
+                return;
+
+            _owner._hoveredIndex = index;
+            InvalidateHoverTransition(oldHover, index);
+            if (!repaintNow)
+                return; // a repaint is already starting
+            try { _owner._listView.Update(); } catch { }
         }
 
         private void InvalidateHoverTransition(int oldIndex, int newIndex)

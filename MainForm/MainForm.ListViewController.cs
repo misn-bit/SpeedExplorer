@@ -121,8 +121,14 @@ public partial class MainForm
                     _owner.InvalidateListItem(oldHover);
                 }
             };
+            // Caution: hover is synced via BeforePaint (SyncHoverBeforePaint),
+            // not via a MouseWheel handler, and there is no DrawSubItem wiring.
+            // Both were tried before and caused the hover flicker and scroll
+            // hover leftover to return. If a change here seems needed, please
+            // check with the user first and explain what is wrong and why the
+            // change is safe, rather than editing it directly.
             lv.MouseWheel += _owner._iconZoomController.HandleMouseWheel;
-            lv.MouseWheel += _owner._listViewInteractionController.MouseWheel;
+            lv.BeforePaint += (_, _) => _owner._listViewInteractionController.SyncHoverBeforePaint();
             if (lv is PolishedListView polished)
                 polished.ScrollActivity += (s, e) =>
                 {
@@ -134,7 +140,6 @@ public partial class MainForm
             lv.LostFocus += (s, e) => _owner.HideQuickLook();
             lv.DrawColumnHeader += _owner.ListView_DrawColumnHeader;
             lv.DrawItem += _owner.ListView_DrawItem;
-            lv.DrawSubItem += _owner.ListView_DrawSubItem;
             lv.Paint += _owner.ListView_Paint;
             lv.ContextMenuStrip = _owner._contextMenu;
 

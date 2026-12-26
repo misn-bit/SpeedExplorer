@@ -282,30 +282,21 @@ public partial class MainForm
                 return;
             }
 
-            // Native Details-view hover tracking raises DrawItem (often
-            // followed by only the first DrawSubItem, or by none at all)
-            // inside WM_MOUSEMOVE, before our MouseMove handler updates
-            // _hoveredIndex and invalidates the row. A name-only paint in
-            // such a pass leaves the other columns unredrawn for a frame,
-            // which is the hover flicker. DrawItem is guaranteed to be
-            // called for a row in every paint pass, so paint the whole
-            // row here. DrawSubItem always repaints every cell afterwards
-            // (no skipping): native comctl32 draws its selection/focus/
-            // hot-item overlay between the two phases, and only a
-            // DrawSubItem repaint covers it. Hover is decided from the
-            // cursor position at paint time, not from _hoveredIndex,
-            // which is still stale in these passes (and after wheel
-            // scrolls, where no WM_MOUSEMOVE is raised).
+            // Caution: this is a hard-won fix for the hover flicker and the
+            // scroll hover leftover. This is the only row painter:
+            // PolishedListView skips all native item drawing after this
+            // returns, so there is no DrawSubItem pass. Painting must only
+            // READ hover state. Highlighting a row that _hoveredIndex
+            // doesn't record leaves nothing to clear it later. Earlier
+            // versions that painted hover from the cursor position, or that
+            // added a DrawSubItem pass, brought the flicker back. If a
+            // change here seems needed, please check with the user first
+            // and explain what is wrong and why the change is safe, rather
+            // than editing it directly.
             bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
             int nameColumnIndex = isDriveView ? 1 : 0;
             bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
-            bool underCursor = IsUnderCursor(e.Bounds);
-            Color rowBackColor = GetRowBackColor(drawItem, e.ItemIndex, isProgressRow, underCursor);
-            if (underCursor)
-            {
-                _owner._lastCursorHoverIndex = e.ItemIndex;
-                _owner._hoveredIndex = e.ItemIndex;
-            }
+            Color rowBackColor = GetRowBackColor(drawItem, e.ItemIndex, isProgressRow);
             int columnCount = Math.Min(drawItem.SubItems.Count, _owner._listView.Columns.Count);
             for (int col = 0; col < columnCount; col++)
             {
@@ -338,26 +329,9 @@ public partial class MainForm
                     _owner._listView.Columns[col].TextAlign,
                     isDriveView, nameColumnIndex, rowBackColor, isProgressRow);
             }
-
         }
 
-        private bool IsUnderCursor(Rectangle rowBounds)
-        {
-            try
-            {
-                if (_owner._listView == null || !_owner._listView.IsHandleCreated)
-                    return false;
-                var pt = _owner._listView.PointToClient(Cursor.Position);
-                return _owner._listView.ClientRectangle.Contains(pt) &&
-                       pt.Y >= rowBounds.Y && pt.Y < rowBounds.Bottom;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private Color GetRowBackColor(ListViewItem drawItem, int itemIndex, bool isProgressRow, bool underCursor)
+        private Color GetRowBackColor(ListViewItem drawItem, int itemIndex, bool isProgressRow)
         {
             if (isProgressRow)
                 return _owner.ListBackColor;
@@ -367,7 +341,7 @@ public partial class MainForm
                     : _owner.SelectionUnfocusedColor;
             if (itemIndex == _owner._dragDropController.HoverIndex)
                 return _owner.DropTargetBackColor;
-            if (underCursor || itemIndex == _owner._hoveredIndex)
+            if (itemIndex == _owner._hoveredIndex)
                 return _owner.HoverBackColor;
             return _owner.ListBackColor;
         }
@@ -548,39 +522,6 @@ public partial class MainForm
                     g.DrawString(displayText, drawFont, textBrush, textRect, SfNear);
                 }
             }
-        }
-
-        public void DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
-        {
-            _ = sender;
-            var drawItem = e.Item;
-            if (drawItem == null)
-                return;
-
-            // Always repaint: DrawItem may have painted this row with a
-            // stale hover state, and native comctl32 draws its overlay
-            // between the DrawItem and DrawSubItem phases. Hover is
-            // judged from the cursor, not _hoveredIndex, which is stale
-            // in hot-item and post-scroll passes.
-            bool underCursor = IsUnderCursor(e.Bounds);
-            if (underCursor)
-            {
-                _owner._lastCursorHoverIndex = e.ItemIndex;
-                _owner._hoveredIndex = e.ItemIndex;
-            }
-            bool isDriveView = State.CurrentPath == ThisPcPath && !_owner.IsSearchMode;
-            bool isProgressRow = ReferenceEquals(drawItem.Tag, SearchProgressRowTag);
-            DrawCell(
-                e.Graphics,
-                drawItem,
-                e.ColumnIndex,
-                e.Bounds,
-                e.SubItem?.Text,
-                e.Header?.TextAlign ?? HorizontalAlignment.Left,
-                isDriveView,
-                isDriveView ? 1 : 0,
-                GetRowBackColor(drawItem, e.ItemIndex, isProgressRow, underCursor),
-                isProgressRow);
         }
     }
 }

@@ -117,10 +117,15 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     private char _lastSearchChar = '\0';
     private int _lastSearchIndex = -1;
     private LlmChatPanel? _llmChatPanel;
+    // Caution: _hoveredIndex is the single source of truth for hover.
+    // It is changed only through SetHoveredIndex in the interaction
+    // controller. Painting must only read it; updating it from the cursor
+    // position during a paint or scroll was tried before and caused the
+    // hover flicker and scroll hover leftover to return. If a change
+    // here seems needed, please check with the user first and explain
+    // what is wrong and why the change is safe, rather than editing it
+    // directly.
     private int _hoveredIndex = -1;
-    // Last row painted as hover by DrawItem/DrawSubItem via IsUnderCursor.
-    // Tracked so scroll paints can clear it when it leaves the cursor.
-    internal int _lastCursorHoverIndex = -1;
     private const string SidebarSeparatorTag = "SEPARATOR";
     private const string SidebarPinnedNodeName = "PINNED";
     private bool _pendingClearFromThisPc = false;
@@ -1284,9 +1289,6 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
     }
 
     // Reset is deferred during navigation to avoid flicker.
-
-    private void ListView_DrawSubItem(object? sender, DrawListViewSubItemEventArgs e)
-        => _listViewRenderController.DrawSubItem(sender, e);
 
     private void ListView_Paint(object? sender, PaintEventArgs e)
         => _listViewInteractionController.Paint(sender, e);

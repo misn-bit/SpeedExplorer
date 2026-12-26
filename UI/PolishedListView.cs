@@ -7,19 +7,49 @@ namespace SpeedExplorer
 {
     // Thin wrapper around ListView used to keep the dark background stable.
     // We intentionally rely on native marquee selection (rubber-band box).
+    //
+    // Caution: the hover handling in WndProc is a hard-won fix for the
+    // ListView hover flicker and the scroll hover leftover. The _paintDepth
+    // guard, CDRF_SKIPDEFAULT on CDDS_ITEMPREPAINT, and the WM_SETREDRAW
+    // hold for wheel scrolls work together; earlier attempts that painted
+    // outside a real repaint, or let comctl32 draw its hot-item overlay
+    // over our rows, brought the flicker back. If a change here seems
+    // needed, please check with the user first and explain what is wrong
+    // and why the change is safe, rather than editing it directly.
     public class PolishedListView : ListView
     {
         private const int WM_PAINT = 0x000F;
+        private const int WM_SETREDRAW = 0x000B;
+        private const int WM_PRINTCLIENT = 0x0318;
         private const int WM_VSCROLL = 0x0115;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int LVM_GETHEADER = 0x101F;
+        private const int WM_REFLECT_NOTIFY = 0x204E; // WM_REFLECT + WM_NOTIFY
+        private const int NM_CUSTOMDRAW = -12;
+        private const int CDDS_ITEMPREPAINT = 0x00010001;
+        private const int CDRF_SKIPDEFAULT = 0x00000004;
+        // MK_LBUTTON | MK_RBUTTON | MK_CONTROL | MK_MBUTTON
+        private const int MK_BUTTONS_OR_CONTROL = 0x0001 | 0x0002 | 0x0008 | 0x0010;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_UPDATENOW = 0x0100;
+        private const uint RDW_FRAME = 0x0400;
 
         public event EventHandler? ScrollActivity;
 
-        // Incremented at the start of every WM_PAINT, before the base
-        // ListView processes it. Owner-draw handlers can use this to tell
-        // apart two paint passes that draw the same row.
-        public int PaintGeneration { get; private set; }
+        // Raised as a Details-view repaint is about to start. Rows invalidated
+        // by a handler are still included in that repaint.
+        public event EventHandler? BeforePaint;
+
+        // Above zero only while the control is really repainting.
+        private int _paintDepth;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NMHDR
+        {
+            public IntPtr hwndFrom;
+            public IntPtr idFrom;
+            public int code;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
@@ -56,9 +86,17 @@ namespace SpeedExplorer
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr DefWindowProc(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
         public PolishedListView()
         {
-            // Keep native paint pipeline intact for virtual owner-draw stability.
+            // Keeps LVS_EX_DOUBLEBUFFER set. Without this, WinForms clears that
+            // style whenever it re-applies the extended styles itself.
+            DoubleBuffered = true;
         }
 
         protected override void OnLostFocus(EventArgs e)
@@ -87,15 +125,81 @@ namespace SpeedExplorer
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_PAINT)
-                PaintGeneration++;
-            base.WndProc(ref m);
+            // Caution: this method is the core of the hover flicker fix.
+            // Keep the order and the _paintDepth guard as they are: the
+            // BeforePaint hook must run before _paintDepth is raised, and
+            // non-paint custom-draw notifications must be answered with
+            // CDRF_DODEFAULT so DrawItem never paints on the live screen.
+            // If a change here seems needed, please check with the user
+            // first and explain what is wrong and why the change is safe,
+            // rather than editing it directly.
+            // comctl32 also sends custom draw notifications outside painting,
+            // e.g. on mouse move, to find out which font an item uses. WinForms
+            // raises DrawItem for those too, with a DC for the live screen: the
+            // row gets cleared and redrawn in view of the user, bypassing double
+            // buffering. That is the hover flicker. Answer "default" instead.
+            if (m.Msg == WM_REFLECT_NOTIFY && OwnerDraw && _paintDepth == 0 && IsCustomDraw(m.LParam))
+            {
+                m.Result = IntPtr.Zero; // CDRF_DODEFAULT
+                return;
+            }
+
+            // Must stay above the _paintDepth increment: anything the handler
+            // triggers is not painting and must not draw.
+            if (m.Msg == WM_PAINT && View == View.Details)
+                BeforePaint?.Invoke(this, EventArgs.Empty);
+
+            bool painting = m.Msg == WM_PAINT || m.Msg == WM_PRINTCLIENT;
+            // A native scroll moves the old pixels on screen first and redraws
+            // after, so a screen refresh in between shows the highlight on the old
+            // row. For a plain wheel scroll, hold screen output, then paint the
+            // result in one go. DefWindowProc is called directly so the ListView
+            // itself isn't told drawing is off and scrolls as usual.
+            bool wheelScroll = m.Msg == WM_MOUSEWHEEL && View == View.Details && Visible
+                && (m.WParam.ToInt64() & MK_BUTTONS_OR_CONTROL) == 0;
+
+            if (painting)
+                _paintDepth++;
+            if (wheelScroll)
+                DefWindowProc(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                base.WndProc(ref m);
+            }
+            finally
+            {
+                if (painting)
+                    _paintDepth--;
+                if (wheelScroll && IsHandleCreated)
+                {
+                    DefWindowProc(Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                    // RDW_FRAME: the scrollbar has to be redrawn too.
+                    RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
+                }
+            }
+
+            // base has just raised DrawItem. In Details view WinForms then asks
+            // comctl32 for per-subitem notifications, and comctl32 paints its own
+            // selection/hot overlay in between, covering the text. Override that
+            // answer: DrawItem paints the whole row and nothing draws over it.
+            if (m.Msg == WM_REFLECT_NOTIFY && OwnerDraw && View == View.Details && IsItemPrePaint(m.LParam))
+                m.Result = (IntPtr)CDRF_SKIPDEFAULT;
+
             if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL)
                 ScrollActivity?.Invoke(this, EventArgs.Empty);
             if (m.Msg == WM_PAINT)
-            {
                 PaintTailBackgroundSafe();
-            }
+        }
+
+        private static bool IsCustomDraw(IntPtr lParam)
+            => Marshal.PtrToStructure<NMHDR>(lParam).code == NM_CUSTOMDRAW;
+
+        private static bool IsItemPrePaint(IntPtr lParam)
+        {
+            if (!IsCustomDraw(lParam))
+                return false;
+            // NMCUSTOMDRAW.dwDrawStage directly follows the header.
+            return Marshal.ReadInt32(lParam, Marshal.SizeOf<NMHDR>()) == CDDS_ITEMPREPAINT;
         }
 
         private void PaintTailBackgroundSafe()
