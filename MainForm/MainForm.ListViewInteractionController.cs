@@ -921,6 +921,10 @@ public partial class MainForm
                     int oldHover = _owner._hoveredIndex;
                     _owner._hoveredIndex = newHover;
                     InvalidateHoverTransition(oldHover, _owner._hoveredIndex);
+                    // Force the repaint now so the native hot-item frame
+                    // (DrawItem + only the first DrawSubItem) is never
+                    // displayed before the correct full repaint.
+                    try { _owner._listView.Update(); } catch { }
                 }
             }
             catch (ArgumentOutOfRangeException)
@@ -954,6 +958,7 @@ public partial class MainForm
             {
                 _owner._hoveredIndex = -1;
                 InvalidateListItem(oldHover);
+                try { _owner._listView.Update(); } catch { }
             }
 
             // Re-evaluate hover after wheel scroll settles to avoid one-frame stale hover flicker.
@@ -979,6 +984,7 @@ public partial class MainForm
                 int oldHover = _owner._hoveredIndex;
                 _owner._hoveredIndex = newHover;
                 InvalidateHoverTransition(oldHover, _owner._hoveredIndex);
+                try { _owner._listView.Update(); } catch { }
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
         }
