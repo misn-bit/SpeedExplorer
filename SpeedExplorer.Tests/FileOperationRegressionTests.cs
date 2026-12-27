@@ -153,6 +153,23 @@ public sealed class FileOperationRegressionTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchThrottledBatchesDoNotLoseResults()
+    {
+        const int fileCount = 1000;
+        for (int i = 0; i < fileCount; i++)
+            File.WriteAllText(Path.Combine(_root, $"match-{i}.txt"), "");
+
+        var published = new List<FileItem>();
+        var results = await FileSystemService.SearchFilesRecursiveAsync(
+            _root,
+            "match",
+            onResultsFound: batch => published.AddRange(batch));
+
+        Assert.Equal(fileCount, results.Count);
+        Assert.Equal(results.Count, published.Count);
+    }
+
+    [Fact]
     public async Task SearchIncludesLinkWithoutFollowingIt()
     {
         string child = Path.Combine(_root, "match-child");

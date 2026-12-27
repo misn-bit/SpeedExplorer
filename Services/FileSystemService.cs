@@ -56,6 +56,21 @@ public class FileItem
 
 public class FileSystemService
 {
+    // Progress<T> and result callbacks ultimately post work to the WinForms UI thread.
+    // Rate-limit intermediate notifications so a match-heavy tree cannot starve it.
+    private const int SearchResultPublishIntervalMs = 150;
+    private const int SearchProgressPublishIntervalMs = 250;
+
+    private static bool ShouldPublishSearchUpdate(ref long lastPublishTick, int intervalMs)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastPublishTick < intervalMs)
+            return false;
+
+        lastPublishTick = now;
+        return true;
+    }
+
     private sealed record ShellOperationResult(
         bool Succeeded,
         bool Aborted,
@@ -308,11 +323,21 @@ public class FileSystemService
             var pending = new Stack<string>();
             var batch = new List<FileItem>(50);
             int searched = 0;
+            long lastResultPublishTick = Environment.TickCount64 - SearchResultPublishIntervalMs;
+            long lastProgressPublishTick = Environment.TickCount64 - SearchProgressPublishIntervalMs;
             pending.Push(rootPath);
+
+            void ThrowIfCancelled()
+            {
+                // Do not lose a throttled batch when cancellation interrupts the search.
+                if (ct.IsCancellationRequested && batch.Count > 0)
+                    onResultsFound?.Invoke(new List<FileItem>(batch));
+                ct.ThrowIfCancellationRequested();
+            }
 
             void Visit(string path, bool isDirectory)
             {
-                ct.ThrowIfCancellationRequested();
+                ThrowIfCancelled();
                 searched++;
                 try
                 {
@@ -341,18 +366,20 @@ public class FileSystemService
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
 
-                if (batch.Count >= 50)
+                if (batch.Count >= 50 &&
+                    (onResultsFound == null || ShouldPublishSearchUpdate(ref lastResultPublishTick, SearchResultPublishIntervalMs)))
                 {
                     onResultsFound?.Invoke(new List<FileItem>(batch));
                     batch.Clear();
                 }
-                if (searched % 100 == 0)
-                    progress?.Report((results.Count, searched));
+                if (searched % 100 == 0 && progress != null &&
+                    ShouldPublishSearchUpdate(ref lastProgressPublishTick, SearchProgressPublishIntervalMs))
+                    progress.Report((results.Count, searched));
             }
 
             while (pending.Count > 0)
             {
-                ct.ThrowIfCancellationRequested();
+                ThrowIfCancelled();
                 string path = pending.Pop();
                 try
                 {
@@ -369,9 +396,10 @@ public class FileSystemService
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            ct.ThrowIfCancellationRequested();
+            ThrowIfCancelled();
+            // The final flush bypasses the throttle so no matching items are lost.
             if (batch.Count > 0)
-                onResultsFound?.Invoke(batch);
+                onResultsFound?.Invoke(new List<FileItem>(batch));
             progress?.Report((results.Count, searched));
             return results;
         }, ct);
@@ -388,10 +416,18 @@ public class FileSystemService
             var results = new List<FileItem>();
             var paths = TagManager.Instance.GetPathsWithTag(rootPath, query);
             var currentBatch = new List<FileItem>();
+            long lastResultPublishTick = Environment.TickCount64 - SearchResultPublishIntervalMs;
+
+            void ThrowIfCancelled()
+            {
+                if (ct.IsCancellationRequested && currentBatch.Count > 0)
+                    onResultsFound?.Invoke(new List<FileItem>(currentBatch));
+                ct.ThrowIfCancellationRequested();
+            }
 
             foreach (var path in paths)
             {
-                ct.ThrowIfCancellationRequested();
+                ThrowIfCancelled();
 
                 try
                 {
@@ -429,7 +465,8 @@ public class FileSystemService
                         results.Add(item);
                         currentBatch.Add(item);
 
-                        if (currentBatch.Count >= 50)
+                        if (currentBatch.Count >= 50 &&
+                            (onResultsFound == null || ShouldPublishSearchUpdate(ref lastResultPublishTick, SearchResultPublishIntervalMs)))
                         {
                             onResultsFound?.Invoke(new List<FileItem>(currentBatch));
                             currentBatch.Clear();
@@ -439,6 +476,7 @@ public class FileSystemService
                 catch { /* Skip items that might have been deleted/moved outside */ }
             }
 
+            // Always flush the final batch, even when intermediate publishes were throttled.
             if (currentBatch.Count > 0)
             {
                 onResultsFound?.Invoke(new List<FileItem>(currentBatch));

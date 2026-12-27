@@ -532,7 +532,6 @@ public partial class MainForm
                     }
 
                     State.Items = results;
-                    RefreshVirtualListSize();
                     if (publishedCount == 0 && availableCount > 0 && !run.UserScrolled)
                     {
                         _owner.LogListViewState("SEARCH", "first-batch-before-reset");
@@ -541,13 +540,13 @@ public partial class MainForm
 
                     publishedCount = availableCount;
                     lastLivePublishTick = now;
-                    _owner.FileListView.Invalidate();
+                    // RefreshProgressRow also refreshes the virtual size and repaints once.
                     RefreshProgressRow();
                 }
 
                 var uiUpdateAction = new Action<List<FileItem>>(foundBatch =>
                 {
-                    if (foundBatch == null || foundBatch.Count == 0 || cts.Token.IsCancellationRequested) return;
+                    if (foundBatch == null || foundBatch.Count == 0) return;
 
                     if (_owner.IsDisposed || _owner.Disposing || !_owner.IsHandleCreated)
                         return;
