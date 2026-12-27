@@ -98,6 +98,14 @@ internal sealed class SliderField : Control, IRowControl
         if (v == _value) return;
         _value = v;
         Invalidate();
+        // Invalidate() only queues a low-priority WM_PAINT, which the
+        // message loop starves while WM_MOUSEMOVE messages keep arriving
+        // during a fast drag: the thumb would stay put and only jump to
+        // the cursor when input pauses. This control's paint is trivial
+        // (track + thumb), so flush it synchronously instead. Must run
+        // before ValueChanged so the thumb is already in place when the
+        // handler invalidates e.g. the image viewer picture box.
+        if (IsHandleCreated) Update();
         AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
         ValueChanged?.Invoke(this, EventArgs.Empty);
     }
