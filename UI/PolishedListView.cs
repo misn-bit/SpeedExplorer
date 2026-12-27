@@ -24,6 +24,9 @@ namespace SpeedExplorer
         private const int WM_VSCROLL = 0x0115;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int LVM_GETHEADER = 0x101F;
+        // Live search result updates must preserve the user's viewport.
+        private const int LVM_SETITEMCOUNT = 0x102F;
+        private const int LVSICF_NOSCROLL = 0x0002;
         private const int WM_REFLECT_NOTIFY = 0x204E; // WM_REFLECT + WM_NOTIFY
         private const int NM_CUSTOMDRAW = -12;
         private const int CDDS_ITEMPREPAINT = 0x00010001;
@@ -125,6 +128,17 @@ namespace SpeedExplorer
 
         protected override void WndProc(ref Message m)
         {
+            // .NET 10's VirtualListSize setter sends LVM_SETITEMCOUNT without
+            // flags. Without LVSICF_NOSCROLL, comctl32 can scroll to the
+            // focused row before WinForms restores the saved top row, so live
+            // search batches fight the user's wheel scrolling.
+            // Do not remove or bypass this guard, and keep it before
+            // base.WndProc; moving it afterward is too late and reintroduces
+            // the search scrolling jump. Count 0 is deliberately left alone
+            // so explicit list resets still return to the top.
+            if (m.Msg == LVM_SETITEMCOUNT && m.WParam != IntPtr.Zero)
+                m.LParam = (IntPtr)(m.LParam.ToInt64() | LVSICF_NOSCROLL);
+
             // Caution: this method is the core of the hover flicker fix.
             // Keep the order and the _paintDepth guard as they are: the
             // BeforePaint hook must run before _paintDepth is raised, and
