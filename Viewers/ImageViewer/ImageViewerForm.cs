@@ -155,7 +155,6 @@ public partial class ImageViewerForm : Form
     private int TitleBarHeight => Scale(32);
     private int ControlPanelHeight => Scale(38);
     private int ControlButtonHeight => Scale(24);
-    private int ZoomSliderVisualOffsetY => Scale(2);
     private Padding WindowFramePadding => Scale(new Padding(2));
 
     private readonly ImageViewerSortOptions? _sortOptions;

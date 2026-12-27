@@ -37,6 +37,7 @@ public partial class ImageViewerForm
         _aiToggleBtn.Size = new Size(Scale(42), ControlButtonHeight);
         _zoomLabel.Size = new Size(Scale(48), ControlButtonHeight);
         _zoomSlider.Width = Scale(300); // 2x the old 150: 1-100% must be usable, not ~10% of the travel
+        _zoomSlider.Height = ControlButtonHeight; // same height as the buttons, so centerButtonY centers the slider too
         UpdateAiPanelLayoutForDpi();
         foreach (Control tag in _tagsPanel.Controls)
         {
@@ -121,9 +122,6 @@ public partial class ImageViewerForm
 
         int w = _controlPanel.ClientSize.Width;
         int centerButtonY = Math.Max(Scale(1), (_controlPanel.ClientSize.Height - ControlButtonHeight) / 2);
-        int sliderHeight = _zoomSlider.Height;
-        int sliderY = ((_controlPanel.ClientSize.Height - sliderHeight) / 2) + ZoomSliderVisualOffsetY;
-        sliderY = Math.Clamp(sliderY, Scale(1), Math.Max(Scale(1), _controlPanel.ClientSize.Height - _zoomSlider.Height - Scale(1)));
         int spacing = Scale(6);
 
         int right = w - Scale(8);
@@ -149,7 +147,11 @@ public partial class ImageViewerForm
         _zoomInBtn.Location = new Point(right - _zoomInBtn.Width, centerButtonY);
         right = _zoomInBtn.Left - spacing;
 
-        _zoomSlider.Location = new Point(right - _zoomSlider.Width, sliderY);
+        // SliderField draws its track/thumb at Height/2, so aligning its
+        // top with the buttons aligns its visual center with theirs.
+        // (The old native TrackBar needed a +2px offset for this; the
+        // custom slider does not.)
+        _zoomSlider.Location = new Point(right - _zoomSlider.Width, centerButtonY);
         right = _zoomSlider.Left - spacing;
 
         _zoomOutBtn.Location = new Point(right - _zoomOutBtn.Width, centerButtonY);
