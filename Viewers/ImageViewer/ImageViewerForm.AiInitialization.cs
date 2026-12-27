@@ -229,12 +229,10 @@ public partial class ImageViewerForm
             Margin = Scale(new Padding(0, 5, 8, 0))
         };
         _copyResultBtn = CreateButton("Copy", Scale(56));
-        _abortBtn = CreateButton("Abort", Scale(56));
-        _abortBtn.ForeColor = ImageViewerTheme.Current.Danger;
+        _abortBtn = CreateButton("Abort", Scale(56), ImageViewerTheme.Current.Danger);
         _abortBtn.Visible = false;
         _abortBtn.Click += (s, e) => AbortAi();
-        _cancelCurrentJobBtn = CreateButton("Cancel Job", Scale(78));
-        _cancelCurrentJobBtn.ForeColor = ImageViewerTheme.Current.Danger;
+        _cancelCurrentJobBtn = CreateButton("Cancel Job", Scale(78), ImageViewerTheme.Current.Danger);
         _cancelCurrentJobBtn.Visible = false;
         _cancelCurrentJobBtn.Click += (s, e) => CancelAiJobForCurrentImage();
 

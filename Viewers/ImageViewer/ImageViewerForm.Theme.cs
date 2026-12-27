@@ -8,6 +8,9 @@ public partial class ImageViewerForm
     /// <summary>Palette currently applied to the viewer chrome. Refreshed on construction and on activation.</summary>
     private ImageViewerTheme.Palette _theme = ImageViewerTheme.Current;
 
+    /// <summary>Buttons that carry a theme-relevant visual state and must be repainted/re-coloured together.</summary>
+    private Button[] _themedButtons = Array.Empty<Button>();
+
     private static bool IsLightTheme(ImageViewerTheme.Palette theme) => !theme.IsDark;
 
     /// <summary>
@@ -57,25 +60,26 @@ public partial class ImageViewerForm
                 _overlayToggle, _showSavedOcrCheck, _showSavedTranslationCheck })
             check.ForeColor = theme.Foreground;
 
-        _abortBtn.ForeColor = theme.Danger;
-        _cancelCurrentJobBtn.ForeColor = theme.Danger;
-
         // Buttons (and the window chrome buttons) re-derive their colors from the theme.
-        foreach (var button in new Button[] {
+        // Danger buttons keep their custom text color in Tag; refresh it so a live
+        // theme switch updates it too (ApplyButtonEnabledState restores it from Tag).
+        _abortBtn.Tag = theme.Danger;
+        _cancelCurrentJobBtn.Tag = theme.Danger;
+        _themedButtons = new Button[] {
                 _prevBtn, _nextBtn, _zoomOutBtn, _zoomInBtn, _fitBtn, _actualBtn, _rotateBtn,
                 _fullscreenBtn, _aiToggleBtn, _ocrBtn, _translateBtn, _drawOcrBoxBtn,
                 _clearManualOcrBoxesBtn, _tagBtn, _copyResultBtn, _abortBtn, _cancelCurrentJobBtn,
-                _openSavedOcrFileBtn, _deleteSavedTranslationBtn, _clearOverlayBtn })
+                _openSavedOcrFileBtn, _deleteSavedTranslationBtn, _clearOverlayBtn };
+        foreach (var button in _themedButtons)
         {
-            button.BackColor = theme.ControlBackground;
-            button.ForeColor = theme.Foreground;
             // Hover/pressed colors are set only by CreateButton, so they must be
             // refreshed here too, otherwise they keep the previous theme's colors.
             button.FlatAppearance.MouseOverBackColor = theme.ControlHoverBackground;
             button.FlatAppearance.MouseDownBackColor = theme.ControlPressedBackground;
+            button.EnabledChanged -= ThemedButton_EnabledChanged;
+            button.EnabledChanged += ThemedButton_EnabledChanged;
+            ApplyButtonState(button);
         }
-        _abortBtn.ForeColor = theme.Danger;
-        _cancelCurrentJobBtn.ForeColor = theme.Danger;
 
         // Active/toggled buttons and hover state reflect the theme again.
         ApplyAiPanelToggleVisualState();
@@ -103,10 +107,68 @@ public partial class ImageViewerForm
     }
 
     /// <summary>
-    /// Flat button style. The hover color is theme-dependent, so it is re-set
-    /// by <see cref="ApplyTheme"/> when the theme changes.
+    /// Applies the enabled/disabled visual state to a flat button: disabled buttons are
+    /// drawn flat and pale with muted text and border so they are never mistaken for
+    /// active ones (WinForms' automatic graying alone is too subtle on flat buttons).
+    /// The enabled look comes from <see cref="ApplyButtonEnabledState"/>. <paramref name="button"/>
+    /// may have a custom text color (e.g. danger red) stored in its Tag.
     /// </summary>
-    private Button CreateButton(string text, int width)
+    private void ApplyButtonState(Button button)
+    {
+        if (button == null || button.IsDisposed)
+            return;
+
+        if (!button.Enabled)
+        {
+            button.BackColor = _theme.ControlDisabledBackground;
+            button.ForeColor = _theme.ControlDisabledForeground;
+            // Blend the border into the fill: the disabled shape is conveyed by the
+            // background contrast alone, not by an emphasized outline.
+            button.FlatAppearance.BorderColor = _theme.ControlDisabledBackground;
+        }
+        else
+        {
+            ApplyButtonEnabledState(button);
+        }
+        button.Invalidate();
+    }
+
+    /// <summary>
+    /// Applies the enabled-state visuals of a flat button (background, text and border).
+    /// Called from <see cref="ApplyTheme"/> and when <see cref="Control.Enabled"/> changes
+    /// so a button is never left with stale colors.
+    /// </summary>
+    private void ApplyButtonEnabledState(Button button)
+    {
+        if (button == null || button.IsDisposed || !button.Enabled)
+            return;
+
+        // Toggled-on buttons (AI panel / draw OCR box) get the active fill.
+        bool active = button == _aiToggleBtn ? _aiPanel.Visible
+            : button == _drawOcrBoxBtn ? _manualOcrDrawMode
+            : false;
+        button.BackColor = active ? _theme.ControlActiveBackground : _theme.ControlBackground;
+        button.FlatAppearance.BorderColor = active
+            ? _theme.ControlActiveBorder
+            : _theme.ControlBorder;
+        // Preserve the caller's text color when one was requested (e.g. Abort/Cancel Job
+        // use the danger color); otherwise fall back to the theme foreground.
+        button.ForeColor = button.Tag is Color tagColor ? tagColor : _theme.Foreground;
+    }
+
+    private void ThemedButton_EnabledChanged(object? sender, EventArgs e)
+    {
+        if (sender is Button button)
+            ApplyButtonState(button);
+    }
+
+    /// <summary>
+    /// Flat button style. The hover color is theme-dependent, so it is re-set
+    /// by <see cref="ApplyTheme"/> when the theme changes. <paramref name="textColor"/>
+    /// overrides the default foreground (e.g. for danger-colored buttons) and is
+    /// remembered so <see cref="ApplyButtonEnabledState"/> can restore it later.
+    /// </summary>
+    private Button CreateButton(string text, int width, Color? textColor = null)
     {
         return new Button
         {
@@ -114,12 +176,14 @@ public partial class ImageViewerForm
             Size = new Size(width, ControlButtonHeight),
             FlatStyle = FlatStyle.Flat,
             BackColor = _theme.ControlBackground,
-            ForeColor = _theme.Foreground,
+            ForeColor = textColor ?? _theme.Foreground,
             Font = new Font("Segoe UI", 8),
             Cursor = Cursors.Hand,
+            Tag = textColor,
             FlatAppearance =
             {
-                BorderSize = 0,
+                BorderSize = 1,
+                BorderColor = _theme.ControlBorder,
                 MouseOverBackColor = _theme.ControlHoverBackground,
                 MouseDownBackColor = _theme.ControlPressedBackground
             }

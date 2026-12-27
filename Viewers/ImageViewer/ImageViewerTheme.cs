@@ -19,9 +19,13 @@ internal static class ImageViewerTheme
         public required Color ChromeBackground { get; init; }     // Title bar and bottom control panel
         public required Color PanelBackground { get; init; }      // AI side panel and context menus
         public required Color ControlBackground { get; init; }    // Flat buttons and tag chips
+        public required Color ControlBorder { get; init; }        // Hairline outline that keeps buttons distinct from the chrome
         public required Color ControlHoverBackground { get; init; } // Hovered flat buttons: clearly distinct from ControlBackground
         public required Color ControlPressedBackground { get; init; } // Pressed flat buttons: darker than hover
         public required Color ControlActiveBackground { get; init; } // Toggled-on flat buttons
+        public required Color ControlActiveBorder { get; init; }    // Outline of toggled-on flat buttons
+        public required Color ControlDisabledBackground { get; init; } // Disabled flat buttons: visibly darker than the surface they sit on
+        public required Color ControlDisabledForeground { get; init; } // Muted gray text for disabled buttons
         public required Color Foreground { get; init; }
         public required Color ForegroundSecondary { get; init; }
         public required Color ForegroundMuted { get; init; }      // Status and index labels
@@ -38,9 +42,13 @@ internal static class ImageViewerTheme
         ChromeBackground = Color.FromArgb(25, 25, 25),
         PanelBackground = Color.FromArgb(28, 28, 28),
         ControlBackground = Color.FromArgb(60, 60, 60),
+        ControlBorder = Color.FromArgb(96, 96, 96),
         ControlHoverBackground = Color.FromArgb(95, 95, 95),
         ControlPressedBackground = Color.FromArgb(78, 78, 78),
         ControlActiveBackground = Color.FromArgb(78, 78, 78),
+        ControlActiveBorder = Color.FromArgb(120, 120, 120),
+        ControlDisabledBackground = Color.FromArgb(38, 38, 38),
+        ControlDisabledForeground = Color.FromArgb(120, 120, 120),
         Foreground = Color.FromArgb(240, 240, 240),
         ForegroundSecondary = Color.FromArgb(220, 220, 220),
         ForegroundMuted = Color.FromArgb(180, 180, 180),
@@ -57,9 +65,13 @@ internal static class ImageViewerTheme
         ChromeBackground = Color.FromArgb(232, 232, 236),
         PanelBackground = Color.FromArgb(244, 244, 247),
         ControlBackground = Color.FromArgb(226, 231, 238),
+        ControlBorder = Color.FromArgb(150, 157, 169),
         ControlHoverBackground = Color.FromArgb(205, 216, 232),
         ControlPressedBackground = Color.FromArgb(190, 205, 225),
-        ControlActiveBackground = Color.FromArgb(241, 246, 252),
+        ControlActiveBackground = Color.FromArgb(207, 224, 244),
+        ControlActiveBorder = Color.FromArgb(120, 160, 210),
+        ControlDisabledBackground = Color.FromArgb(211, 215, 222),
+        ControlDisabledForeground = Color.FromArgb(96, 100, 108),
         Foreground = Color.FromArgb(32, 32, 32),
         ForegroundSecondary = Color.FromArgb(60, 60, 60),
         ForegroundMuted = Color.FromArgb(110, 110, 110),
