@@ -25,6 +25,7 @@ public partial class MainForm
         private string? _emojiFontKey;
 
         private TreeNode? _hoveredNode;
+        private TreeNode? _fileDropHoverNode;
         private string? _dragPath;
         private int _dragInsertIndex = -1;
         private string? _dragBlockId;
@@ -708,7 +709,9 @@ public partial class MainForm
             bool windowHasFocus = _owner.ContainsFocus;
 
             Color rowColor = _owner.SidebarColor;
-            if (!isSeparator && isSelected)
+            if (!isSeparator && e.Node == _fileDropHoverNode)
+                rowColor = _owner.SelectionFocusedColor;
+            else if (!isSeparator && isSelected)
                 rowColor = windowHasFocus ? _owner.SelectionFocusedColor : _owner.SelectionUnfocusedColor;
             else if (!isSeparator && e.Node == _hoveredNode)
                 rowColor = _owner.HoverBackColor;
@@ -939,6 +942,14 @@ public partial class MainForm
         {
             if (_tree == null) return;
 
+            // External drag from the file list (or Explorer): files dropped
+            // onto a directory node get copied/moved there.
+            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                SidebarFileDrop_DragOver(e);
+                return;
+            }
+
             if (e.Data == null || !e.Data.GetDataPresent(DataFormats.StringFormat))
             {
                 e.Effect = DragDropEffects.None;
@@ -1033,11 +1044,17 @@ public partial class MainForm
             ClearSidebarDragVisuals();
         }
 
-        private void Sidebar_DragDrop(object? sender, DragEventArgs e)
+        private async void Sidebar_DragDrop(object? sender, DragEventArgs e)
         {
             if (_tree == null) return;
             try
             {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    await SidebarFileDrop_DropAsync(e);
+                    return;
+                }
+
                 if (e.Data == null || !e.Data.GetDataPresent(DataFormats.StringFormat)) return;
                 var rawData = e.Data.GetData(DataFormats.StringFormat) as string;
                 if (string.IsNullOrWhiteSpace(rawData)) return;
@@ -1125,7 +1142,138 @@ public partial class MainForm
             _dragInsertIndex = -1;
             _dragBlockId = null;
             _dragBlockInsertIndex = -1;
+
+            if (_fileDropHoverNode != null)
+            {
+                var oldNode = _fileDropHoverNode;
+                _fileDropHoverNode = null;
+                InvalidateSidebarRow(oldNode);
+            }
+
             if (_tree != null) _tree.Invalidate();
+        }
+
+        // --- File drop from the file list / Explorer -------------------------
+
+        /// <summary>
+        /// Resolves the directory a sidebar node points at, if it is a valid
+        /// drop target for files. Portable-device nodes (shell object tags),
+        /// separators, shell paths and "This PC" are not valid targets.
+        /// </summary>
+        private static string? GetFileDropDestination(TreeNode? target)
+        {
+            if (target == null) return null;
+            if (IsSeparatorNode(target, out _)) return null;
+            if (target.Tag is not string path) return null;
+            if (IsShellPath(path) || path == ThisPcPath) return null;
+            if (!Directory.Exists(path)) return null;
+            return path;
+        }
+
+        private static DragDropEffects GetFileDropEffect(DragEventArgs e, string destination)
+        {
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop))
+                return DragDropEffects.None;
+
+            // Force Move if Shift is held (4)
+            if ((e.KeyState & 4) == 4) return DragDropEffects.Move;
+
+            // Force Copy if Ctrl is held (8)
+            if ((e.KeyState & 8) == 8) return DragDropEffects.Copy;
+
+            // Default: Move (like dragging within Explorer), even across drives.
+            return DragDropEffects.Move;
+        }
+
+        private void SidebarFileDrop_DragOver(DragEventArgs e)
+        {
+            if (_tree == null) return;
+
+            var clientPoint = _tree.PointToClient(new Point(e.X, e.Y));
+            var target = _tree.GetNodeAt(clientPoint);
+            var destination = GetFileDropDestination(target);
+
+            if (destination == null)
+            {
+                e.Effect = DragDropEffects.None;
+                SetFileDropHoverNode(null);
+                return;
+            }
+
+            e.Effect = GetFileDropEffect(e, destination);
+            SetFileDropHoverNode(e.Effect != DragDropEffects.None ? target : null);
+        }
+
+        private void SetFileDropHoverNode(TreeNode? node)
+        {
+            if (_fileDropHoverNode == node) return;
+
+            var oldNode = _fileDropHoverNode;
+            _fileDropHoverNode = node;
+            if (oldNode != null) InvalidateSidebarRow(oldNode);
+            if (_fileDropHoverNode != null) InvalidateSidebarRow(_fileDropHoverNode);
+        }
+
+        private async System.Threading.Tasks.Task SidebarFileDrop_DropAsync(DragEventArgs e)
+        {
+            if (_tree == null) return;
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+
+            var paths = (string[]?)e.Data.GetData(DataFormats.FileDrop);
+            if (paths == null || paths.Length == 0) return;
+
+            var clientPoint = _tree.PointToClient(new Point(e.X, e.Y));
+            var target = _tree.GetNodeAt(clientPoint);
+            var destination = GetFileDropDestination(target);
+
+            if (destination == null)
+            {
+                MessageBox.Show("Cannot drop files here.", "Drop Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            bool isCopy = GetFileDropEffect(e, destination) == DragDropEffects.Copy;
+            string normalizedDestination = Path.TrimEndingDirectorySeparator(destination);
+
+            // Dropping an item into itself or back into its own parent folder is a no-op.
+            foreach (var path in paths)
+            {
+                string normalizedPath = Path.TrimEndingDirectorySeparator(path);
+                string normalizedParent = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(path) ?? "");
+
+                if (string.Equals(normalizedPath, normalizedDestination, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                if (string.Equals(normalizedParent, normalizedDestination, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+
+            try
+            {
+                List<string> addedPaths;
+                if (isCopy)
+                {
+                    addedPaths = await FileSystemService.ShellCopyAsync(paths, destination, _owner.Handle, renameOnCollision: true);
+                }
+                else
+                {
+                    addedPaths = await FileSystemService.ShellMoveAsync(paths, destination, _owner.Handle, renameOnCollision: true);
+                    _owner._tabsController.ApplyMoveToCachedSnapshots(paths);
+                }
+
+                bool droppedInCurrentFolder = string.Equals(
+                    Path.TrimEndingDirectorySeparator(destination),
+                    Path.TrimEndingDirectorySeparator(_owner.State.CurrentPath),
+                    StringComparison.OrdinalIgnoreCase);
+                if (droppedInCurrentFolder)
+                    await _owner.RefreshCurrentAsync(addedPaths);
+                else
+                    await _owner.RefreshCurrentAsync();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Drop operation failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void SelectSidebarNodeByPath(string path)

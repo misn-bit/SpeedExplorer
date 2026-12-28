@@ -181,25 +181,7 @@ public partial class MainForm
             // Force Copy if Ctrl is held (8)
             if ((e.KeyState & 8) == 8) return DragDropEffects.Copy;
 
-            // Default Behavior: Same drive = Move, Different Drive = Copy
-            if (!string.IsNullOrEmpty(destination) && destination != ThisPcPath)
-            {
-                var paths = (string[]?)e.Data.GetData(DataFormats.FileDrop);
-                if (paths != null && paths.Length > 0)
-                {
-                    try
-                    {
-                        string srcRoot = Path.GetPathRoot(paths[0]) ?? "";
-                        string dstRoot = Path.GetPathRoot(destination) ?? "";
-                        if (!string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return DragDropEffects.Copy;
-                        }
-                    }
-                    catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                }
-            }
-
+            // Default: Move, even across drives.
             return DragDropEffects.Move;
         }
 
