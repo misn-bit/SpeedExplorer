@@ -69,7 +69,6 @@ public partial class ImageViewerForm
         SetAiButtonSize(_translateBtn, 82);
         SetAiButtonSize(_drawOcrBoxBtn, 102);
         SetAiButtonSize(_clearManualOcrBoxesBtn, 82);
-        SetAiButtonSize(_tagBtn, 58);
 
         _aiLangRow.Height = Scale(28);
         _aiSourceHintRow.Height = Scale(28);

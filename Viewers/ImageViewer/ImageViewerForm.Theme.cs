@@ -68,7 +68,7 @@ public partial class ImageViewerForm
         _themedButtons = new Button[] {
                 _prevBtn, _nextBtn, _zoomOutBtn, _zoomInBtn, _fitBtn, _actualBtn, _rotateBtn,
                 _fullscreenBtn, _aiToggleBtn, _ocrBtn, _translateBtn, _drawOcrBoxBtn,
-                _clearManualOcrBoxesBtn, _tagBtn, _copyResultBtn, _abortBtn, _cancelCurrentJobBtn,
+                _clearManualOcrBoxesBtn, _copyResultBtn, _abortBtn, _cancelCurrentJobBtn,
                 _openSavedOcrFileBtn, _deleteSavedTranslationBtn, _clearOverlayBtn };
         foreach (var button in _themedButtons)
         {

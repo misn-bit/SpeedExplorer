@@ -31,12 +31,10 @@ public partial class ImageViewerForm
         _translateBtn = CreateButton("Translate", Scale(82));
         _drawOcrBoxBtn = CreateButton("Draw OCR Box", Scale(102));
         _clearManualOcrBoxesBtn = CreateButton("Clear Boxes", Scale(82));
-        _tagBtn = CreateButton("Tag", Scale(58));
         _aiActionRow.Controls.Add(_ocrBtn);
         _aiActionRow.Controls.Add(_translateBtn);
         _aiActionRow.Controls.Add(_drawOcrBoxBtn);
         _aiActionRow.Controls.Add(_clearManualOcrBoxesBtn);
-        _aiActionRow.Controls.Add(_tagBtn);
 
         _aiLangRow = new Panel
         {
@@ -333,7 +331,6 @@ public partial class ImageViewerForm
         _translateBtn.Click += async (s, e) => await RunViewerOcrAsync(true);
         _drawOcrBoxBtn.Click += (s, e) => ToggleManualOcrDrawMode();
         _clearManualOcrBoxesBtn.Click += (s, e) => ClearPendingManualOcrRegions();
-        _tagBtn.Click += async (s, e) => await RunViewerTaggingAsync();
         _targetLanguageBox.TextChanged += (s, e) => _settings.ImageViewerTargetLanguage = _targetLanguageBox.Text;
         _sourceLanguageHintBox.TextChanged += (s, e) => _settings.ImageViewerSourceLanguageHint = _sourceLanguageHintBox.Text;
         _ocrHintBox.TextChanged += (s, e) => _settings.ImageViewerOcrHint = _ocrHintBox.Text;

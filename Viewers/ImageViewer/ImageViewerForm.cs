@@ -79,7 +79,6 @@ public partial class ImageViewerForm : Form
     private Button _translateBtn = null!;
     private Button _drawOcrBoxBtn = null!;
     private Button _clearManualOcrBoxesBtn = null!;
-    private Button _tagBtn = null!;
     private Button _clearOverlayBtn = null!;
     private Button _deleteSavedTranslationBtn = null!;
     private Button _copyResultBtn = null!;

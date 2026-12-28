@@ -124,7 +124,6 @@ public partial class ImageViewerForm
         _showSavedTranslationCheck.Enabled = HasCurrentImage && _showSavedOcrCheck.Checked && _savedTranslationForCurrentImage != null;
         _ocrBtn.Enabled = HasCurrentImage && !currentImageActive;
         _translateBtn.Enabled = HasCurrentImage && !currentImageActive;
-        _tagBtn.Enabled = HasCurrentImage && !currentImageActive && !_aiBusy && _tagCts == null;
     }
 
     private int GetQueuedAiJobsForImage(string imagePath)
