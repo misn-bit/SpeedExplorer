@@ -8,7 +8,7 @@ namespace SpeedExplorer;
 
 public partial class MainForm
 {
-    private sealed class ListViewInteractionController
+    internal sealed class ListViewInteractionController
     {
         private readonly MainForm _owner;
         private BrowserState State => _owner.State;
@@ -364,6 +364,7 @@ public partial class MainForm
             string displayName = item.Name;
             string? pendingUniqueKey = null;
             string? pendingResolvedKey = null;
+            bool isDrive = item.Extension == ".drive" || item.Extension == ".usb";
 
             if (s.ShowIcons)
             {
@@ -381,7 +382,7 @@ public partial class MainForm
                     {
                         imageKey = item.IsDirectory ? "folder" : "file";
                     }
-                    else
+                    else if (!isDrive)
                     {
                         // Image icon mode.
                         bool colored = s.UseSystemIcons;
@@ -480,26 +481,37 @@ public partial class MainForm
             };
 
             // In tile mode includeSubItems=false, so keep drive/usb icon assignment here too.
-            if (!s.UseEmojiIcons && (item.Extension == ".drive" || item.Extension == ".usb"))
+            if (!s.UseEmojiIcons && isDrive)
             {
+                string driveKey = BuildDriveIconKey(item, s.UseSystemIcons);
+                string genericKey = item.Extension == ".usb" ? "usb" : "drive";
+
                 if (_owner.IsTileView)
                 {
-                    string driveTileKey = BuildDriveTileIconKey(item);
-                    EnsureDriveTileIcon(driveTileKey, item);
-                    lvi.ImageKey = _owner._smallIcons.Images.ContainsKey(driveTileKey)
-                        ? driveTileKey
-                        : (item.Extension == ".usb" ? "usb" : "drive");
+                    string? tileIconKey = EnsureDriveTileIcon(item);
+                    lvi.ImageKey = tileIconKey ?? genericKey;
+                    if (tileIconKey == null && !_owner._smallIcons.Images.ContainsKey(driveKey))
+                    {
+                        pendingUniqueKey = driveKey;
+                        if (allowQueue)
+                            _owner._iconLoadService?.QueueIconLoad(
+                                driveKey, false, s.UseSystemIcons,
+                                lookupPath: item.FullPath, prioritize: true);
+                    }
                 }
                 else
                 {
-                    lvi.ImageKey = item.Extension == ".usb" ? "usb" : "drive";
+                    bool cached = _owner._smallIcons.Images.ContainsKey(driveKey);
+                    lvi.ImageKey = cached ? driveKey : genericKey;
+                    if (!cached)
+                    {
+                        pendingUniqueKey = driveKey;
+                        if (allowQueue)
+                            _owner._iconLoadService?.QueueIconLoad(
+                                driveKey, false, s.UseSystemIcons, lookupPath: item.FullPath);
+                    }
                 }
 
-                // The drive icon is final here. Drop any pending generic-key
-                // bindings, otherwise a late sys_folder load (e.g. on a fresh
-                // start before default icons are preloaded) would overwrite
-                // the drive icon with a folder icon via HandleIconReady.
-                pendingUniqueKey = null;
                 pendingResolvedKey = null;
             }
 
@@ -553,8 +565,6 @@ public partial class MainForm
                 lvi.SubItems.Add(FileItem.FormatSize(item.Size));
                 lvi.SubItems.Add(""); // Capacity Bar placeholder.
                 lvi.SubItems.Add(FileItem.FormatSize(item.FreeSpace));
-
-                lvi.ImageKey = item.Extension == ".usb" ? "usb" : "drive";
             }
             else
             {
@@ -728,6 +738,16 @@ public partial class MainForm
             var s = AppSettings.Current;
             if (!s.ShowIcons || s.UseEmojiIcons || item.IsShellItem) return;
 
+            if (item.Extension == ".drive" || item.Extension == ".usb")
+            {
+                string driveKey = BuildDriveIconKey(item, s.UseSystemIcons);
+                if (!_owner._smallIcons.Images.ContainsKey(driveKey))
+                    _owner._iconLoadService?.QueueIconLoad(
+                        driveKey, false, s.UseSystemIcons,
+                        lookupPath: item.FullPath, prioritize: prioritize);
+                return;
+            }
+
             bool colored = s.UseSystemIcons;
             bool isExeOrLnk = item.Extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
                               item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
@@ -821,28 +841,34 @@ public partial class MainForm
             }
         }
 
-        private static string BuildDriveTileIconKey(FileItem item)
+        internal static string BuildDriveIconKey(FileItem item, bool colored)
+            => $"{item.FullPath}|{(colored ? "c" : "g")}";
+
+        private static string BuildDriveTileIconKey(FileItem item, bool colored)
         {
             string cleanPath = (item.FullPath ?? "").Replace(":\\", "").ToLowerInvariant();
             string type = item.Extension == ".usb" ? "u" : "d";
-            return $"drvbar_{type}_{cleanPath}_{item.Size}_{item.FreeSpace}";
+            string mode = colored ? "c" : "g";
+            return $"drvbar_{type}_{mode}_{cleanPath}_{item.Size}_{item.FreeSpace}";
         }
 
-        private void EnsureDriveTileIcon(string key, FileItem item)
+        internal string? EnsureDriveTileIcon(FileItem item, bool forceRebuild = false)
         {
-            if (_owner._smallIcons.Images.ContainsKey(key) && _owner._largeIcons.Images.ContainsKey(key))
-                return;
+            bool colored = AppSettings.Current.UseSystemIcons;
+            string key = BuildDriveTileIconKey(item, colored);
+            if (!forceRebuild && _owner._smallIcons.Images.ContainsKey(key) && _owner._largeIcons.Images.ContainsKey(key))
+                return key;
 
-            string baseKey = item.Extension == ".usb" ? "usb" : "drive";
+            string baseKey = BuildDriveIconKey(item, colored);
             if (!_owner._smallIcons.Images.ContainsKey(baseKey) || !_owner._largeIcons.Images.ContainsKey(baseKey))
-                return;
+                return null;
 
             try
             {
                 var smallBase = _owner._smallIcons.Images[baseKey];
                 var largeBase = _owner._largeIcons.Images[baseKey];
                 if (smallBase == null || largeBase == null)
-                    return;
+                    return null;
 
                 double ratio = 0;
                 if (item.Size > 0)
@@ -855,19 +881,30 @@ public partial class MainForm
                 var small = RenderDriveIconWithBar(smallBase, _owner._smallIcons.ImageSize.Width, ratio);
                 var large = RenderDriveIconWithBar(largeBase, _owner._largeIcons.ImageSize.Width, ratio);
 
-                if (!_owner._smallIcons.Images.ContainsKey(key))
+                if (forceRebuild && _owner._smallIcons.Images.ContainsKey(key))
+                {
+                    int index = _owner._smallIcons.Images.IndexOfKey(key);
+                    _owner._smallIcons.Images[index] = small;
+                }
+                else if (!_owner._smallIcons.Images.ContainsKey(key))
                     _owner._smallIcons.Images.Add(key, small);
                 else
                     small.Dispose();
 
-                if (!_owner._largeIcons.Images.ContainsKey(key))
+                if (forceRebuild && _owner._largeIcons.Images.ContainsKey(key))
+                {
+                    int index = _owner._largeIcons.Images.IndexOfKey(key);
+                    _owner._largeIcons.Images[index] = large;
+                }
+                else if (!_owner._largeIcons.Images.ContainsKey(key))
                     _owner._largeIcons.Images.Add(key, large);
                 else
                     large.Dispose();
+                return key;
             }
             catch
             {
-                // Best-effort icon enrichment.
+                return null;
             }
         }
 

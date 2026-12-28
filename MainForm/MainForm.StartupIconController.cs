@@ -242,14 +242,6 @@ public partial class MainForm
 
         public Bitmap CreateDriveIcon(int size)
         {
-            try
-            {
-                var sys = IconHelper.GetIconSized("C:\\", false, size, forceUnique: true, grayscale: false);
-                if (sys != null)
-                    return sys;
-            }
-            catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-
             var bmp = new Bitmap(size, size);
             using var g = Graphics.FromImage(bmp);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;

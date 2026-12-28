@@ -324,8 +324,15 @@ public partial class MainForm
                 {
                     if (!ReferenceEquals(item.ListView, _owner._listView))
                         continue;
-                    if (!string.Equals(item.ImageKey, key, StringComparison.OrdinalIgnoreCase))
-                        item.ImageKey = key;
+                    string targetKey = key;
+                    if (item.Tag is FileItem fi &&
+                        (fi.Extension.Equals(".drive", StringComparison.OrdinalIgnoreCase) ||
+                         fi.Extension.Equals(".usb", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        targetKey = _owner._listViewInteractionController.EnsureDriveTileIcon(fi, forceRebuild: true) ?? key;
+                    }
+                    if (!string.Equals(item.ImageKey, targetKey, StringComparison.OrdinalIgnoreCase))
+                        item.ImageKey = targetKey;
                 }
                 catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
             }
@@ -366,12 +373,46 @@ public partial class MainForm
                 if (item.IsShellItem || string.IsNullOrWhiteSpace(item.FullPath))
                     continue;
 
-                // Drive/USB tiles have their own icon pipeline (BuildListViewItem +
-                // EnsureDriveTileIcon). A generic pass would resolve them to the
-                // folder key and overwrite the drive icon.
+                // Drive/USB tiles use their own shell icon and capacity bar.
                 if (item.Extension.Equals(".drive", StringComparison.OrdinalIgnoreCase) ||
                     item.Extension.Equals(".usb", StringComparison.OrdinalIgnoreCase))
+                {
+                    var driveLvi = lv.Items[i];
+                    string driveKey = ListViewInteractionController.BuildDriveIconKey(item, colored);
+                    RegisterIconBinding(driveKey, driveLvi);
+
+                    bool refreshDrive = refreshLargeIcons && refreshedLargeKeys!.Add(driveKey);
+                    if (refreshDrive)
+                        _owner._iconLoadService?.QueueIconLoad(
+                            driveKey, false, colored,
+                            lookupPath: item.FullPath, prioritize: prioritize, forceReload: true);
+
+                    string? tileIconKey = _owner._listViewInteractionController.EnsureDriveTileIcon(item);
+                    if (tileIconKey != null)
+                    {
+                        if (!string.Equals(driveLvi.ImageKey, tileIconKey, StringComparison.Ordinal))
+                        {
+                            driveLvi.ImageKey = tileIconKey;
+                            changed = true;
+                        }
+                    }
+                    else if (_owner._smallIcons.Images.ContainsKey(driveKey) &&
+                             _owner._largeIcons.Images.ContainsKey(driveKey))
+                    {
+                        if (!string.Equals(driveLvi.ImageKey, driveKey, StringComparison.Ordinal))
+                        {
+                            driveLvi.ImageKey = driveKey;
+                            changed = true;
+                        }
+                    }
+                    else if (!refreshDrive)
+                    {
+                        _owner._iconLoadService?.QueueIconLoad(
+                            driveKey, false, colored,
+                            lookupPath: item.FullPath, prioritize: prioritize);
+                    }
                     continue;
+                }
 
                 var lvi = lv.Items[i];
 
@@ -582,12 +623,13 @@ public partial class MainForm
             var batch = new ListViewItem[count];
             for (int i = 0; i < count; i++)
             {
-                // Build placeholders synchronously, then queue real icons and
-                // thumbnails only for the visible tile range.
+                FileItem item = State.Items[startIndex + i];
+                bool isDrive = item.Extension == ".drive" || item.Extension == ".usb";
+                // Drives need an immediate binding on the first tile population.
                 batch[i] = _owner._listViewInteractionController.BuildListViewItem(
-                    State.Items[startIndex + i],
+                    item,
                     includeSubItems: false,
-                    queueIconLoads: false);
+                    queueIconLoads: isDrive);
             }
             _owner._listView.Items.AddRange(batch);
         }
