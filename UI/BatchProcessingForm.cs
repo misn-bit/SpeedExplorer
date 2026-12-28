@@ -44,22 +44,27 @@ public class BatchProcessingForm : Form
     private string? _selectedPromptName;
     private string _selectedPromptText = string.Empty;
     private bool _selectedPromptTaggingMode;
+    private readonly bool _autoStart;
 
-    public BatchProcessingForm(List<string> files, IntPtr ownerHandle)
+    public BatchProcessingForm(List<string> files, IntPtr ownerHandle, string? initialPresetName = null, bool autoStart = false)
     {
         _files = files;
         _ownerHandle = ownerHandle;
+        _autoStart = autoStart && !string.IsNullOrWhiteSpace(initialPresetName) &&
+            PromptManager.Instance.BatchPrompts.ContainsKey(initialPresetName!);
         _llmService = new LlmService();
         _llmService.ApiUrl = LlmService.GetCompletionsApiUrl(AppSettings.Current.LlmApiUrl, AppSettings.Current.LlmChatApiUrl);
 
         InitializeComponent();
-        LoadPrompts();
+        LoadPrompts(initialPresetName);
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
         ApplyDpiScaling(DeviceDpi);
+        if (_autoStart)
+            StartButton_Click(null, EventArgs.Empty);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -661,7 +666,7 @@ public class BatchProcessingForm : Form
                 }
                 Log($"Model: {batchModel}");
 
-                if ((_rbTagging.Checked || hasImageFiles) &&
+                if (hasImageFiles &&
                     await _llmService.GetVisionSupportAsync(batchModel) == VisionSupport.No)
                 {
                     Log($"WARNING: '{batchModel}' is not vision-capable - image files will not be read correctly. Pick a vision model, or change Model Name in settings.");
@@ -693,14 +698,26 @@ public class BatchProcessingForm : Form
 
                     if (_rbTagging.Checked)
                     {
-                        // TAGGING MODE
-                        if (!isImageFile)
+                        // TAGGING MODE: images use vision; likely text files use their contents.
+                        bool isTextFile = !isImageFile && FileSystemService.IsLikelyTextFile(file);
+
+                        if (!isImageFile && !isTextFile)
                         {
-                            Log("  -> Skipped (not an image file).");
+                            Log("  -> Skipped (unsupported file type).");
                         }
                         else
                         {
-                            var tags = await _llmService.GetImageTagsAsync(prompt, file, batchModel);
+                            List<string> tags;
+                            if (isImageFile)
+                            {
+                                tags = await _llmService.GetImageTagsAsync(prompt, file, batchModel, _cts.Token);
+                            }
+                            else
+                            {
+                                string textContent = ReadTextSample(file, out _);
+                                tags = await _llmService.GetTextTagsAsync(prompt, file, textContent, batchModel, _cts.Token);
+                            }
+
                             if (tags.Count > 0)
                             {
                                 Log($"  -> Generated {tags.Count} tags: {string.Join(", ", tags)}");
@@ -727,7 +744,7 @@ public class BatchProcessingForm : Form
 
                         if (isRenamerPrompt && !isImageFile && FileSystemService.IsLikelyTextFile(file))
                         {
-                            string textContent = ReadTextForRenaming(file, out bool wasTruncated);
+                            string textContent = ReadTextSample(file, out bool wasTruncated);
                             string extension = Path.GetExtension(fileName);
                             augmentedPrompt +=
                                 "\n\nThe target is a text file. Use its contents only to identify what the file is about; " +
@@ -819,7 +836,7 @@ public class BatchProcessingForm : Form
         }
     }
 
-    private static string ReadTextForRenaming(string path, out bool wasTruncated)
+    private static string ReadTextSample(string path, out bool wasTruncated)
     {
         const int maxCharacters = 8000;
         var buffer = new char[maxCharacters + 1];

@@ -15,6 +15,16 @@ public partial class MainForm
         form.Show(this);
     }
 
+    private void RunBatchPreset(string presetName)
+    {
+        var selectedPaths = GetSelectedPaths();
+        if (selectedPaths.Length == 0) return;
+
+        var form = new BatchProcessingForm(selectedPaths.ToList(), this.Handle, presetName, autoStart: true);
+        form.FormClosed += (_, _) => _ = RefreshCurrentAsync();
+        form.Show(this);
+    }
+
     private void ExecuteAction(string action) => _hotkeyController.ExecuteAction(action);
 
     private void OpenSettings()

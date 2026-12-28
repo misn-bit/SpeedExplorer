@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -30,6 +31,7 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
     private readonly TextField _llmAgentContextTokensBox;
     private readonly TextField _llmAgentMaxOutputTokensBox;
     private readonly FlatButton _fetchModelsBtn;
+    private readonly Dictionary<string, ToggleSwitch> _aiPresetToggles = new(StringComparer.OrdinalIgnoreCase);
     private float _llmVisionMaxMp = 2f;
     private bool _loadingSettings;
 
@@ -90,6 +92,18 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             string.Empty, "tokens, 0 = server default");
 
         Controls.Add(group);
+
+        var aiPresetGroup = new SettingsGroup();
+        foreach (string presetName in PromptManager.Instance.BatchPrompts.Keys.OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            var toggle = aiPresetGroup.AddToggle(
+                presetName,
+                Localization.T("llm_ai_preset_visibility_desc"),
+                true,
+                _ => { });
+            _aiPresetToggles[presetName] = toggle;
+        }
+        AddSection(Localization.T("llm_ai_context_menu_presets"), aiPresetGroup);
     }
 
     public void LoadFromSettings(AppSettings settings)
@@ -114,6 +128,8 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
             _llmAgentContextTokensBox.Value = settings.LlmAgentContextTokens.ToString(CultureInfo.InvariantCulture);
             _llmAgentMaxOutputTokensBox.Value = settings.LlmAgentMaxOutputTokens.ToString(CultureInfo.InvariantCulture);
             _llmDebugLogChk.Checked = settings.DebugLlmLogging;
+            foreach (var kvp in _aiPresetToggles)
+                kvp.Value.Checked = settings.IsLlmBatchProcessingPresetVisible(kvp.Key);
         }
         finally
         {
@@ -154,6 +170,15 @@ internal sealed class LlmSettingsSectionControl : SettingsPage
         settings.LlmAgentContextTokens = ReadIntOrDefault(_llmAgentContextTokensBox.Value, 32768, 4096, 4_000_000);
         settings.LlmAgentMaxOutputTokens = ReadIntOrDefault(_llmAgentMaxOutputTokensBox.Value, 2048, 0, 131072);
         settings.DebugLlmLogging = _llmDebugLogChk.Checked;
+
+        var presetVisibility = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (string presetName in PromptManager.Instance.BatchPrompts.Keys)
+        {
+            presetVisibility[presetName] = _aiPresetToggles.TryGetValue(presetName, out var toggle)
+                ? toggle.Checked
+                : true;
+        }
+        settings.LlmBatchProcessingPresetVisibility = presetVisibility;
     }
 
     private static int ReadIntOrDefault(string? raw, int fallback, int min, int max)

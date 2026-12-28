@@ -41,8 +41,8 @@ public partial class MainForm
         private readonly ToolStripMenuItem _integrationsMenu;
         private readonly ToolStripMenuItem _windowsShellItem;
 
-        private readonly ToolStripSeparator _batchAiSeparator;
-        private readonly ToolStripMenuItem _batchAiItem;
+        private readonly ToolStripSeparator _aiProcessingSeparator;
+        private readonly ToolStripMenuItem _aiProcessingMenu;
 
         // ZIP items
         private readonly ToolStripMenuItem _extractHereItem;
@@ -133,8 +133,8 @@ public partial class MainForm
             })
             { Visible = false };
 
-            _batchAiSeparator = new ToolStripSeparator() { Visible = false };
-            _batchAiItem = new ToolStripMenuItem(Localization.T("batch_ai"), null, _owner.BatchProcess_Click) { Visible = false };
+            _aiProcessingSeparator = new ToolStripSeparator() { Visible = false };
+            _aiProcessingMenu = new ToolStripMenuItem(Localization.T("ai_processing")) { Visible = false };
 
             Menu.Items.AddRange(new ToolStripItem[]
             {
@@ -162,8 +162,8 @@ public partial class MainForm
                 _copyPathItem,
                 new ToolStripSeparator(),
                 _integrationsMenu,
-                _batchAiSeparator,
-                _batchAiItem,
+                _aiProcessingSeparator,
+                _aiProcessingMenu,
                 new ToolStripSeparator(),
                 _propertiesItem
             });
@@ -354,11 +354,36 @@ public partial class MainForm
             _openInOtherItem.Enabled = openOtherPath != null;
             _openInOtherItem.Text = defaultIsTab ? Localization.T("open_new_window") : Localization.T("open_new_tab");
 
-            // Batch AI item
+            // AI processing submenu: keep the full form action and add enabled presets.
             bool batchAiEnabled = AppSettings.Current.LlmBatchProcessingEnabled;
             bool allFiles = hasSelection && paths.All(p => File.Exists(p) && !Directory.Exists(p));
-            _batchAiItem.Visible = batchAiEnabled && allFiles;
-            _batchAiSeparator.Visible = batchAiEnabled && allFiles;
+            _aiProcessingMenu.DropDownItems.Clear();
+
+            if (batchAiEnabled && allFiles)
+            {
+                _aiProcessingMenu.DropDownItems.Add(
+                    new ToolStripMenuItem(Localization.T("batch_ai"), null, _owner.BatchProcess_Click));
+
+                var visiblePresets = PromptManager.Instance.BatchPrompts.Keys
+                    .Where(AppSettings.Current.IsLlmBatchProcessingPresetVisible)
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (visiblePresets.Count > 0)
+                    _aiProcessingMenu.DropDownItems.Add(new ToolStripSeparator());
+
+                foreach (string presetName in visiblePresets)
+                {
+                    _aiProcessingMenu.DropDownItems.Add(
+                        new ToolStripMenuItem(presetName, null, (_, _) => _owner.RunBatchPreset(presetName)));
+                }
+
+                ApplyTheme(_aiProcessingMenu.DropDown);
+            }
+
+            bool showAiProcessing = batchAiEnabled && allFiles && _aiProcessingMenu.DropDownItems.Count > 0;
+            _aiProcessingMenu.Visible = showAiProcessing;
+            _aiProcessingSeparator.Visible = showAiProcessing;
 
             // Archive (ZIP)
             bool isZip = hasSelection && paths.Length == 1 && IsZipFilePath(firstPath);

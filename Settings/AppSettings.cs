@@ -159,6 +159,15 @@ public class AppSettings
     public string LlmProvider { get; set; } = LlmProviders.LmStudio;
     public bool LlmEnabled { get; set; } = false;
     public bool LlmBatchProcessingEnabled { get; set; } = false;
+    public System.Collections.Generic.Dictionary<string, bool> LlmBatchProcessingPresetVisibility { get; set; } = new(System.StringComparer.OrdinalIgnoreCase);
+
+    public bool IsLlmBatchProcessingPresetVisible(string presetName)
+    {
+        if (string.IsNullOrWhiteSpace(presetName)) return false;
+        return LlmBatchProcessingPresetVisibility == null ||
+            !LlmBatchProcessingPresetVisibility.TryGetValue(presetName, out bool visible) || visible;
+    }
+
     public string LlmApiUrl { get; set; } = "http://localhost:1234/v1/chat/completions";
     public string LlmApiBaseUrl { get; set; } = "http://localhost:1234/api/v1/models"; // For /models
 
@@ -348,6 +357,10 @@ public class AppSettings
                     normalizedLlmDefaults[key] = kvp.Value;
                 }
                 settings.LlmProviderModelDefaults = normalizedLlmDefaults;
+
+                settings.LlmBatchProcessingPresetVisibility = new System.Collections.Generic.Dictionary<string, bool>(
+                    settings.LlmBatchProcessingPresetVisibility ?? new System.Collections.Generic.Dictionary<string, bool>(),
+                    System.StringComparer.OrdinalIgnoreCase);
 
                 // Migrate: Ensure all default hotkeys exist
                 var defaults = new AppSettings().Hotkeys;
