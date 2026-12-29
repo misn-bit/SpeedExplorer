@@ -107,24 +107,13 @@ public partial class MainForm
                 return;
             }
 
-            if (paths.Length > 3)
-            {
-                MessageBox.Show(
-                    string.Format(Localization.T("properties_multi_not_supported"), 3),
-                    Localization.T("properties"),
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
-            }
-
             try
             {
-                // Open properties per item to avoid Shell data-object issues.
-                foreach (var p in paths)
-                    ShowSingleFileProperties(p);
+                ShellProperties.Show(paths);
             }
             catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"ShowMultiFileProperties failed: {ex.Message}");
                 MessageBox.Show($"Could not show properties: {ex.Message}", "Error");
             }
         }
