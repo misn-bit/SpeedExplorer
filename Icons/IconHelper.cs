@@ -214,7 +214,12 @@ public static class IconHelper
                     {
                         Bitmap result = RenderBitmapToRequestedSize(shellBmp, size);
                         if (grayscale)
-                            return ToGrayscale(result);
+                            result = ToGrayscale(result);
+                        // IShellItemImageFactory returns the base icon without the
+                        // link overlay that SHGetFileInfo adds at <=32px, so draw
+                        // the marker ourselves for reparse-point directories.
+                        if (isDirectory && IsReparsePoint(path))
+                            AddLinkOverlay(result);
                         return result;
                     }
                 }
@@ -812,6 +817,43 @@ public static class IconHelper
             return Rectangle.Empty;
 
         return Rectangle.FromLTRB(minX, minY, maxX + 1, maxY + 1);
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (System.IO.File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0; }
+        catch { return false; }
+    }
+
+    private static void AddLinkOverlay(Bitmap bmp)
+    {
+        int badge = Math.Max(8, bmp.Width / 3);
+        int x = 0;
+        int y = bmp.Height - badge;
+        using var g = Graphics.FromImage(bmp);
+        using var white = new SolidBrush(Color.White);
+        using var border = new Pen(Color.FromArgb(201, 210, 223), 1f);
+        using var arrowFill = new SolidBrush(Color.FromArgb(255, 12, 137, 219));
+        g.FillRectangle(white, x, y, badge, badge);
+        g.DrawRectangle(border, x, y, badge - 1, badge - 1);
+        // Diagonal arrow pointing up-right, as in the Windows link overlay.
+        // Shaft is a thick rectangle along the diagonal, head a triangle
+        // with its apex at the top-right and base perpendicular to the shaft.
+        float half = 1f / 17.5f; // half shaft width, as a fraction of the badge
+        PointF P(float fx, float fy) => new PointF(x + badge * fx, y + badge * fy);
+        var shaft = new PointF[] {
+            P(0.22f - half * 0.707f, 0.78f - half * 0.707f),
+            P(0.22f + half * 0.707f, 0.78f + half * 0.707f),
+            P(0.78f + half * 0.707f, 0.22f + half * 0.707f),
+            P(0.78f - half * 0.707f, 0.22f - half * 0.707f)
+        };
+        g.FillPolygon(arrowFill, shaft);
+        var head = new PointF[] {
+            P(0.90f, 0.10f),
+            P(0.55f - 0.22f, 0.45f - 0.22f),
+            P(0.55f + 0.22f, 0.45f + 0.22f)
+        };
+        g.FillPolygon(arrowFill, head);
     }
 
     private static Bitmap ToGrayscale(Bitmap source)

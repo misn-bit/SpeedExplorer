@@ -26,6 +26,13 @@ public partial class MainForm
         private readonly MainForm _owner;
         private BrowserState State => _owner.State;
         private bool _isTileView;
+
+        private static bool IsLinkDirectory(FileItem item)
+        {
+            if (!item.IsDirectory || string.IsNullOrWhiteSpace(item.FullPath)) return false;
+            try { return (System.IO.File.GetAttributes(item.FullPath) & System.IO.FileAttributes.ReparsePoint) != 0; }
+            catch { return false; }
+        }
         private bool _refreshLargeIconsOnNextPopulate;
         private System.Windows.Forms.Timer? _populateTimer;
         private readonly Dictionary<string, List<ListViewItem>> _iconBindings = new(StringComparer.OrdinalIgnoreCase);
@@ -420,7 +427,7 @@ public partial class MainForm
                                   item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
                                   item.Extension.Equals(".url", StringComparison.OrdinalIgnoreCase) ||
                                   item.Extension.Equals(".ico", StringComparison.OrdinalIgnoreCase);
-                bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
+                bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge || IsLinkDirectory(item);
                 bool isImage = FileSystemService.IsImageFile(item.FullPath);
 
                 string prefix = colored ? "sys_" : "gray_";
@@ -685,7 +692,7 @@ public partial class MainForm
                                       item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
                                       item.Extension.Equals(".url", StringComparison.OrdinalIgnoreCase) ||
                                       item.Extension.Equals(".ico", StringComparison.OrdinalIgnoreCase);
-                    bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
+                    bool unique = (settings.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge || IsLinkDirectory(item);
 
                     // Prefer a per-file icon/thumbnail when it is already cached.
                     if ((unique || (isImage && settings.ShowThumbnails)) && images.ContainsKey(item.FullPath))

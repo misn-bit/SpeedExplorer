@@ -393,7 +393,7 @@ public partial class MainForm
                         // At large icon sizes prefer unique per-item extraction for all files
                         // so we can fetch higher-quality shell icons.
                         bool preferHighQualityLarge = _owner.GetEffectiveIconSize() >= 64;
-                        bool unique = (s.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
+                        bool unique = (s.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge || IsLinkDirectory(item);
 
                         string prefix = colored ? "sys_" : "gray_";
                         bool isImage = FileSystemService.IsImageFile(item.IsShellItem ? item.Name : item.FullPath);
@@ -733,6 +733,13 @@ public partial class MainForm
         // Side-effect mirror of BuildListViewItem's icon decision: only queues
         // loads whose keys are missing from the ImageList (dedup is also done
         // inside IconLoadService). Keep in sync with that method.
+        private static bool IsLinkDirectory(FileItem item)
+        {
+            if (!item.IsDirectory || string.IsNullOrWhiteSpace(item.FullPath)) return false;
+            try { return (File.GetAttributes(item.FullPath) & FileAttributes.ReparsePoint) != 0; }
+            catch { return false; }
+        }
+
         private void QueueIconsForItem(FileItem item, bool prioritize = false)
         {
             var s = AppSettings.Current;
@@ -754,7 +761,7 @@ public partial class MainForm
                               item.Extension.Equals(".url", StringComparison.OrdinalIgnoreCase) ||
                               item.Extension.Equals(".ico", StringComparison.OrdinalIgnoreCase);
             bool preferHighQualityLarge = _owner.GetEffectiveIconSize() >= 64;
-            bool unique = (s.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge;
+            bool unique = (s.ResolveUniqueIcons && isExeOrLnk) || preferHighQualityLarge || IsLinkDirectory(item);
 
             string prefix = colored ? "sys_" : "gray_";
             bool isImage = FileSystemService.IsImageFile(item.FullPath);
