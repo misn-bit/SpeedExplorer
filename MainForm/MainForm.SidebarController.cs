@@ -315,9 +315,47 @@ public partial class MainForm
                 tree.TopNode = node;
         }
 
+        private (string? Tag, int Index, int Occurrence) CaptureSidebarTop()
+        {
+            var topNode = _tree?.TopNode;
+            var topTag = topNode?.Tag as string;
+            int topIndex = topNode?.Index ?? 0;
+            int topOccurrence = 0;
+            if (topNode != null && topTag != null)
+            {
+                foreach (TreeNode n in _tree!.Nodes)
+                {
+                    if (n == topNode) break;
+                    if (n.Tag is string t && t == topTag) topOccurrence++;
+                }
+            }
+            return (topTag, topIndex, topOccurrence);
+        }
+
+        private void RestoreSidebarTop((string? Tag, int Index, int Occurrence) top)
+        {
+            if (_tree == null || _tree.Nodes.Count == 0) return;
+            TreeNode? restore = null;
+            if (top.Tag != null)
+            {
+                int seen = 0;
+                foreach (TreeNode n in _tree.Nodes)
+                {
+                    if (n.Tag is string t && t == top.Tag)
+                    {
+                        if (seen == top.Occurrence) { restore = n; break; }
+                        seen++;
+                    }
+                }
+            }
+            restore ??= _tree.Nodes[Math.Clamp(top.Index, 0, _tree.Nodes.Count - 1)];
+            _tree.TopNode = restore;
+        }
+
         public void PopulateSidebar()
         {
             if (_tree == null) return;
+            var top = CaptureSidebarTop();
             ConfigureSidebarImageList(AppSettings.Current);
             _sidebarImageKeysInUse.Clear();
             _tree.BeginUpdate();
@@ -372,6 +410,7 @@ public partial class MainForm
             _tree.EndUpdate();
             PruneSidebarSystemImages();
             ApplySidebarScrollbars(_tree);
+            RestoreSidebarTop(top);
         }
 
         private static bool IsSeparatorTag(string? tag)
@@ -498,15 +537,99 @@ public partial class MainForm
 
         private List<string> _lastRecentFolders = new();
 
-        // Rebuild only when the Windows Recent set actually changed, preserving selection.
+        // Replace only the recent block in place, so other nodes and the scroll
+        // position (including partial-node offsets) are untouched.
         public void RefreshRecentFolders()
         {
             if (_tree == null) return;
             var current = GetRecentFolders(maxCount: 12);
             if (current.Count == _lastRecentFolders.Count && current.SequenceEqual(_lastRecentFolders))
-                return;
+            {
+                // Self-heal: if the tree already holds duplicate/stale recent nodes
+                // (e.g. from the old removal bug), rebuild the block anyway.
+                int inTree = 0;
+                bool inRecent = false;
+                foreach (TreeNode n in _tree.Nodes)
+                {
+                    if (IsSeparatorNode(n, out var bid)) { inRecent = bid == "recent"; continue; }
+                    if (inRecent) inTree++;
+                }
+                if (inTree == current.Count) return;
+            }
+
             var selectedPath = _tree.SelectedNode?.Tag as string;
-            PopulateSidebar();
+            var top = CaptureSidebarTop();
+            var newNodes = CreateRecentFolderNodes(); // updates _lastRecentFolders
+
+            _tree.BeginUpdate();
+            try
+            {
+                int sepIndex = -1, blockEnd = -1;
+                for (int i = 0; i < _tree.Nodes.Count; i++)
+                {
+                    if (IsSeparatorNode(_tree.Nodes[i], out var blockId))
+                    {
+                        if (sepIndex < 0 && blockId == "recent")
+                        {
+                            sepIndex = i;
+                            blockEnd = _tree.Nodes.Count; // until next separator, or end
+                        }
+                        else if (sepIndex >= 0 && blockEnd > 0)
+                        {
+                            blockEnd = i; // next block starts here
+                            break;
+                        }
+                    }
+                }
+
+                if (sepIndex < 0)
+                {
+                    if (newNodes.Count == 0) return;
+                    // Insert a new recent block after the previous block in block order.
+                    var order = GetSidebarBlockOrder();
+                    int recentIdx = order.IndexOf("recent");
+                    int insertAt = _tree.Nodes.Count;
+                    for (int i = 0; i < _tree.Nodes.Count; i++)
+                    {
+                        if (IsSeparatorNode(_tree.Nodes[i], out var blockId))
+                        {
+                            int idx = order.IndexOf(blockId);
+                            if (idx >= 0 && idx > recentIdx) { insertAt = i; break; }
+                        }
+                    }
+                    _tree.Nodes.Insert(insertAt, new TreeNode("") { ForeColor = _owner.BorderStrongColor, Tag = CreateSeparatorTag("recent") });
+                    for (int i = 0; i < newNodes.Count; i++)
+                    {
+                        SetSidebarSystemImage(newNodes[i]);
+                        _tree.Nodes.Insert(insertAt + 1 + i, newNodes[i]);
+                    }
+                }
+                else
+                {
+                    // Remove only the old recent nodes: indices (sepIndex, blockEnd).
+                    for (int i = blockEnd - 1; i > sepIndex; i--)
+                        _tree.Nodes.RemoveAt(i);
+                    if (newNodes.Count == 0)
+                    {
+                        _tree.Nodes.RemoveAt(sepIndex);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < newNodes.Count; i++)
+                        {
+                            SetSidebarSystemImage(newNodes[i]);
+                            _tree.Nodes.Insert(sepIndex + 1 + i, newNodes[i]);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _tree.EndUpdate();
+            }
+            PruneSidebarSystemImages();
+            ApplySidebarScrollbars(_tree);
+            RestoreSidebarTop(top);
             if (!string.IsNullOrEmpty(selectedPath))
                 SelectSidebarNodeByPath(selectedPath);
         }
