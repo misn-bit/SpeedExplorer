@@ -13,6 +13,108 @@ namespace SpeedExplorer;
 
 public partial class MainForm
 {
+    private void RestoreListViewTopIndexAfterBind(int topItemIndex, int? virtualListCount = null)
+    {
+        int fullCount = virtualListCount ?? State.Items.Count;
+        if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated || fullCount <= 0)
+            return;
+        if (topItemIndex < 0 || topItemIndex >= fullCount)
+            return;
+
+        const int LVM_ENSUREVISIBLE = 0x1013;
+        const int LVM_GETTOPINDEX = 0x1027;
+        const int LVM_GETCOUNTPERPAGE = 0x1028;
+        const int LVM_SCROLL = 0x0104;
+        const int WM_SETREDRAW = 0x000B;
+
+        try
+        {
+            if (IsTileView || !_listView.VirtualMode)
+            {
+                if (IsTileView)
+                    _tileViewController.MaterializeUpTo(topItemIndex);
+                _listView.EnsureVisible(topItemIndex);
+                return;
+            }
+
+            // Deterministic top-alignment without relying on scroll-message
+            // sign conventions: shrink the virtual list to exactly one page
+            // ending at the target row, so bottom-aligning the target inside
+            // it IS top-aligning it in the full list. WM_SETREDRAW off keeps
+            // the intermediate resize from painting; the final count restore
+            // keeps the scroll position because the target row stays the last
+            // visible row.
+            int perPage = SendMessage(_listView.Handle, LVM_GETCOUNTPERPAGE, 0, 0);
+            if (perPage > 0 && topItemIndex + perPage <= fullCount)
+            {
+                int temporaryCount = topItemIndex + perPage;
+                try { SendMessage(_listView.Handle, WM_SETREDRAW, 0, 0); } catch { }
+                try
+                {
+                    _listView.VirtualListSize = temporaryCount;
+                    _listView.TopItem = _listView.Items[topItemIndex];
+                    _listView.VirtualListSize = fullCount;
+                }
+                finally
+                {
+                    try { SendMessage(_listView.Handle, WM_SETREDRAW, 1, 0); } catch { }
+                }
+
+                if (SendMessage(_listView.Handle, LVM_GETTOPINDEX, 0, 0) == topItemIndex)
+                {
+                    _listView.Invalidate();
+                    return;
+                }
+                // Shrink path did not land exactly; fall through to correction.
+            }
+
+            // EnsureVisible bottom-aligns the target row; correct any residual
+            // offset by reading the actual top index back after each step.
+            try { SendMessage(_listView.Handle, LVM_ENSUREVISIBLE, topItemIndex, 0); }
+            catch (Exception ex) { Debug.WriteLine($"Restore top EnsureVisible failed: {ex.Message}"); }
+
+            int top = SendMessage(_listView.Handle, LVM_GETTOPINDEX, 0, 0);
+            for (int attempt = 0; top != topItemIndex && attempt < 5 && top >= 0; attempt++)
+            {
+                int correction = top - topItemIndex;
+                if (correction == 0)
+                    break;
+                try { SendMessage(_listView.Handle, LVM_SCROLL, 0, correction); }
+                catch (Exception ex) { Debug.WriteLine($"Restore top LVM_SCROLL failed: {ex.Message}"); break; }
+                top = SendMessage(_listView.Handle, LVM_GETTOPINDEX, 0, 0);
+            }
+
+            if (top < 0 || top >= fullCount)
+            {
+                // The list was too small to place the row at the top (saved
+                // position near the end of the folder); EnsureVisible already
+                // got as close as possible.
+                return;
+            }
+
+            _listView.Invalidate();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Restore list top row failed: {ex.Message}");
+        }
+    }
+
+    private bool IsTabNavigationPath(string path)
+        => !string.IsNullOrEmpty(_pendingTabTopRestorePath) &&
+           string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsCurrentViewportContext(string tabId, string path)
+        => CanRunTabViewportReset(tabId, _tabsController.ActiveTabId) &&
+           string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase);
+
+    private int GetListViewTopIndex()
+    {
+        if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+            return -1;
+        return SendMessage(_listView.Handle, 0x1027, 0, 0);
+    }
+
     private void NormalizeViewportAfterBind(long navTraceId, string scope)
     {
         if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
@@ -194,9 +296,12 @@ public partial class MainForm
         if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
             return;
 
+        string tabId = _tabsController.ActiveTabId;
+        string path = State.CurrentPath;
         BeginInvoke((Action)(() =>
         {
-            if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+            if (!IsCurrentViewportContext(tabId, path) ||
+                _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
                 return;
 
             try

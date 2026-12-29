@@ -407,41 +407,12 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
         LogListViewState(reason, $"before-pass{pass}");
 
+        int fullCount = _listView.VirtualListSize > 0 ? _listView.VirtualListSize : State.Items.Count;
         int index = 0;
-        if (State.Items.Count > 0)
-            index = Math.Max(0, Math.Min(preferredIndex, State.Items.Count - 1));
+        if (fullCount > 0)
+            index = Math.Max(0, Math.Min(preferredIndex, fullCount - 1));
 
-        try
-        {
-            const int LVM_ENSUREVISIBLE = 0x1013;
-            SendMessage(_listView.Handle, LVM_ENSUREVISIBLE, index, 0);
-        }
-        catch (Exception ex) { Debug.WriteLine($"ForceListViewportTopAndRedraw LVM_ENSUREVISIBLE failed: {ex.Message}"); }
-
-        try
-        {
-            if (State.Items.Count > 0)
-                _listView.EnsureVisible(index);
-        }
-        catch (Exception ex) { Debug.WriteLine($"ForceListViewportTopAndRedraw EnsureVisible failed: {ex.Message}"); }
-
-        try
-        {
-            const uint RDW_INVALIDATE = 0x0001;
-            const uint RDW_ALLCHILDREN = 0x0080;
-            const uint RDW_UPDATENOW = 0x0100;
-            RedrawWindow(_listView.Handle, IntPtr.Zero, IntPtr.Zero,
-                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-        }
-        catch (Exception ex) { Debug.WriteLine($"ForceListViewportTopAndRedraw RedrawWindow failed: {ex.Message}"); }
-
-        try
-        {
-            _listView.Invalidate();
-            _listView.Update();
-        }
-        catch (Exception ex) { Debug.WriteLine($"ForceListViewportTopAndRedraw Invalidate/Update failed: {ex.Message}"); }
-
+        RestoreListViewTopIndexAfterBind(index, fullCount);
         LogListViewState(reason, $"after-pass{pass}");
     }
 
@@ -450,19 +421,31 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         if (_listView == null || _listView.IsDisposed)
             return;
 
+        // Search can queue these callbacks before its tab is closed. Do not let
+        // them reset the viewport after another tab has become active.
+        string resetTabId = _tabsController.ActiveTabId;
+        string resetPath = State.CurrentPath;
+
         BeginInvoke((Action)(() =>
         {
-            if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+            if (!IsCurrentViewportContext(resetTabId, resetPath) ||
+                _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
                 return;
             ForceListViewportTopAndRedraw(preferredIndex, reason, 1);
             BeginInvoke((Action)(() =>
             {
-                if (_listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+                if (!IsCurrentViewportContext(resetTabId, resetPath) ||
+                    _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
                     return;
                 ForceListViewportTopAndRedraw(preferredIndex, reason, 2);
             }));
         }));
     }
+
+    internal static bool CanRunTabViewportReset(string resetTabId, string activeTabId)
+        => !string.IsNullOrEmpty(resetTabId) &&
+           string.Equals(resetTabId, activeTabId, StringComparison.Ordinal);
+
     private void ApplySidebarSplit()
     {
         if (_splitContainer == null || _splitContainer.Width <= 0) return;

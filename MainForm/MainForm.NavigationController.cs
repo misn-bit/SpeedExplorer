@@ -166,7 +166,7 @@ public partial class MainForm
         string? topPath = null;
         try
         {
-            int topIndex = _listView.TopItem?.Index ?? -1;
+            int topIndex = GetListViewTopIndex();
             if (topIndex >= 0 && topIndex < State.Items.Count)
                 topPath = State.Items[topIndex].FullPath;
         }
@@ -314,6 +314,7 @@ public partial class MainForm
         _iconZoomController.CommitPendingZoomForLocationChange();
 
         string navigationTabId = _tabsController.ActiveTabId;
+        bool isTabNavigation = IsTabNavigationPath(path);
         bool shouldFocusListView = !backgroundRefresh && ShouldFocusListView();
         NavigationDebugLogger.Log($"NAV#{navTraceId} ENTER");
         _nav.BeginNavigation();
@@ -498,14 +499,14 @@ public partial class MainForm
                 _retryLoadTimer.Start();
             }
 
-            // Keep existing rows during a same-folder reload until its completed,
-            // sorted result is ready. New-folder details navigation can stream its
-            // first batch; other uncached destinations clear before loading.
+            // Keep existing rows during a same-folder reload or tab load until the
+            // completed, sorted result is ready. Ordinary new-folder navigation can
+            // stream its first batch; other uncached destinations clear before loading.
             bool isSameDirectoryReload = string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase);
-            bool keepCurrentItemsUntilFinalBind = isSameDirectoryReload &&
+            bool keepCurrentItemsUntilFinalBind = (isSameDirectoryReload || isTabNavigation) &&
                 path != ThisPcPath && !isShellPath;
             bool streamIntoDetailsView = !keepCurrentItemsUntilFinalBind &&
-                path != ThisPcPath && !isShellPath &&
+                path != ThisPcPath && !isShellPath && !isTabNavigation &&
                 !_tileViewController.IsTileView && _listView.VirtualMode;
             if (!streamIntoDetailsView && !keepCurrentItemsUntilFinalBind)
             {
@@ -622,7 +623,9 @@ public partial class MainForm
 
                 List<string>? finalSelectionPaths = pathsToSelect;
                 string? finalTopPath = null;
-                if ((streamIntoDetailsView && _navigationFirstBatchPublished) || keepCurrentItemsUntilFinalBind)
+                // Only a same-folder reload may carry the old viewport forward.
+                // Tab loads have their own saved position (or start at the top).
+                if (keepCurrentItemsUntilFinalBind && !isTabNavigation)
                 {
                     var position = CaptureStreamingListPosition();
                     finalSelectionPaths ??= position.SelectedPaths;
@@ -630,8 +633,7 @@ public partial class MainForm
                     // folder) takes precedence over restoring the pre-load top
                     // row: restoring it would scroll the new items back out of
                     // view immediately after BindItemsToListView selects them.
-                    if ((pathsToSelect == null || !pathsToSelect.Any()) &&
-                        !string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase))
+                    if (pathsToSelect == null || !pathsToSelect.Any())
                         finalTopPath = position.TopPath;
                 }
 
@@ -693,7 +695,7 @@ public partial class MainForm
             EndNavigationFreezeVisual();
             // Run a post-unfreeze viewport guard once the list is visible again.
             // Some virtual list glitches only manifest after visibility is restored.
-            if (ListViewportNeedsRepair())
+            if (!isTabNavigation && ListViewportNeedsRepair())
                 EnsureListViewportAndPaint("NAV-final");
             try
             {

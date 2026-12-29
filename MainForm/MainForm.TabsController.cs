@@ -271,15 +271,27 @@ public partial class MainForm
                 return;
             }
 
-            if (index == _activeTabIndex)
+            bool closingActiveTab = index == _activeTabIndex;
+            if (closingActiveTab)
                 SaveCurrentTabState();
             _owner._searchController.CloseTabSearch(_tabs[index].Id);
             _tabs.RemoveAt(index);
-            if (_activeTabIndex >= _tabs.Count) _activeTabIndex = _tabs.Count - 1;
+
+            // Keep the same active TabState when a background tab is removed.
+            // Closing a tab before the active one must adjust its index too.
+            if (index < _activeTabIndex)
+                _activeTabIndex--;
+            else if (_activeTabIndex >= _tabs.Count)
+                _activeTabIndex = _tabs.Count - 1;
+
             RebuildTabStrip();
             _tabStrip?.Refresh();
             _titleBar?.Refresh();
-            SwitchToTab(_activeTabIndex, force: true, saveCurrent: false);
+
+            if (closingActiveTab)
+                SwitchToTab(_activeTabIndex, force: true, saveCurrent: false);
+            else
+                UpdateTabStripVisuals();
         }
 
         public void SwitchToTab(int index, bool force = false, bool saveCurrent = true, bool skipNavigation = false)
@@ -386,16 +398,8 @@ public partial class MainForm
                 restoreSelection = new List<string>(tab.SelectedPaths);
             }
 
-            if (!restoreSearchMode && tab.TopItemIndex >= 0)
-            {
-                _owner._pendingTabTopRestorePath = tab.CurrentPath;
-                _owner._pendingTabTopRestoreIndex = tab.TopItemIndex;
-            }
-            else
-            {
-                _owner._pendingTabTopRestorePath = null;
-                _owner._pendingTabTopRestoreIndex = -1;
-            }
+            _owner._pendingTabTopRestorePath = tab.CurrentPath;
+            _owner._pendingTabTopRestoreIndex = restoreSearchMode ? -1 : tab.TopItemIndex;
 
             if (useCachedSnapshot)
             {
@@ -651,23 +655,19 @@ public partial class MainForm
                         _owner._listView.SelectedIndices.Add(0);
                         _owner.FocusAndAnchorListIndex(0, ensureVisible: false);
                     }
-
-                    if (topItemIndex >= 0 && topItemIndex < State.Items.Count)
-                    {
-                        try
-                        {
-                            if (!_owner.IsTileView && topItemIndex < _owner._listView.Items.Count)
-                                _owner._listView.TopItem = _owner._listView.Items[topItemIndex];
-                            else
-                                _owner._listView.EnsureVisible(topItemIndex);
-                        }
-                        catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                    }
                 }
             }
             finally
             {
                 _owner._listView.EndUpdate();
+            }
+
+            if (State.Items.Count > 0)
+            {
+                if (topItemIndex >= 0 && topItemIndex < State.Items.Count)
+                    _owner.RestoreListViewTopIndexAfterBind(topItemIndex);
+                else if (selectDefault)
+                    _owner.RestoreListViewTopIndexAfterBind(0);
             }
 
             bool preserveAiPanelFocus = _owner._llmChatPanel != null && _owner._llmChatPanel.IsExpanded;
@@ -887,7 +887,10 @@ public partial class MainForm
 
             try
             {
-                if (_owner._listView.TopItem != null)
+                int topIndex = _owner.GetListViewTopIndex();
+                if (topIndex >= 0 && topIndex < State.Items.Count)
+                    tab.TopItemIndex = topIndex;
+                else if (_owner._listView.TopItem != null)
                     tab.TopItemIndex = _owner._listView.TopItem.Index;
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }

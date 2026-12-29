@@ -26,6 +26,7 @@ public partial class MainForm
         var swBind = Stopwatch.StartNew();
         LogUiQueueDelayAsync(navTraceId, scope, "pre-bind");
         bool tabTopRestoreApplied = false;
+        bool isTabNavigation = IsTabNavigationPath(path);
         _listView.BeginUpdate();
         try
         {
@@ -71,7 +72,7 @@ public partial class MainForm
                             _listView.SelectedIndices.Add(index);
                             if (!restored)
                             {
-                                FocusAndAnchorListIndex(index);
+                                FocusAndAnchorListIndex(index, ensureVisible: !isTabNavigation);
                                 restored = true;
                             }
                         }
@@ -91,7 +92,7 @@ public partial class MainForm
                             if (!IsTileView || index < _listView.Items.Count)
                             {
                                 _listView.SelectedIndices.Add(index);
-                                FocusAndAnchorListIndex(index);
+                                FocusAndAnchorListIndex(index, ensureVisible: !isTabNavigation);
                                 restored = true;
                             }
                         }
@@ -102,11 +103,11 @@ public partial class MainForm
                 if (!restored && pathsToSelect != null && pathsToSelect.Any())
                 {
                     if (!IsTileView || _listView.Items.Count >= State.Items.Count)
-                        SelectItems(pathsToSelect);
+                        SelectItems(pathsToSelect, ensureVisible: !isTabNavigation);
                     if (_listView.SelectedIndices.Count > 0)
                     {
                         int index = _listView.SelectedIndices[0];
-                        FocusAndAnchorListIndex(index);
+                        FocusAndAnchorListIndex(index, ensureVisible: !isTabNavigation);
                         restored = true;
                     }
                 }
@@ -115,29 +116,7 @@ public partial class MainForm
                 if (!restored)
                 {
                     _listView.SelectedIndices.Add(0);
-                    FocusAndAnchorListIndex(0);
-                }
-
-                // Apply tab-specific top-item restore in the same bind pass to avoid delayed visual jumps.
-                if (!string.IsNullOrEmpty(_pendingTabTopRestorePath) &&
-                    string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase) &&
-                    _pendingTabTopRestoreIndex >= 0 &&
-                    _pendingTabTopRestoreIndex < State.Items.Count)
-                {
-                    try
-                    {
-                        if (!IsTileView && _pendingTabTopRestoreIndex < _listView.Items.Count)
-                            _listView.TopItem = _listView.Items[_pendingTabTopRestoreIndex];
-                        else
-                            _listView.EnsureVisible(_pendingTabTopRestoreIndex);
-                    }
-                    catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                    finally
-                    {
-                        _pendingTabTopRestorePath = null;
-                        _pendingTabTopRestoreIndex = -1;
-                        tabTopRestoreApplied = true;
-                    }
+                    FocusAndAnchorListIndex(0, ensureVisible: !isTabNavigation);
                 }
             }
         }
@@ -145,8 +124,29 @@ public partial class MainForm
         {
             _listView.EndUpdate();
 
-            // Run viewport normalization while redraw is still suspended to avoid visible jumps.
-            NormalizeViewportAfterBind(navTraceId, scope);
+            // Non-tab navigation still needs viewport normalization. Tab loads
+            // restore their saved position below instead of scrolling here.
+            if (!isTabNavigation)
+                NormalizeViewportAfterBind(navTraceId, scope);
+        }
+
+        // Apply tab viewport restoration after EndUpdate. During BeginUpdate,
+        // virtual-list rebinding can discard EnsureVisible/TopItem changes.
+        if (!string.IsNullOrEmpty(_pendingTabTopRestorePath) &&
+            string.Equals(_pendingTabTopRestorePath, path, StringComparison.OrdinalIgnoreCase) &&
+            _pendingTabTopRestoreIndex >= 0 &&
+            _pendingTabTopRestoreIndex < State.Items.Count)
+        {
+            RestoreListViewTopIndexAfterBind(_pendingTabTopRestoreIndex);
+            _pendingTabTopRestorePath = null;
+            _pendingTabTopRestoreIndex = -1;
+            tabTopRestoreApplied = true;
+        }
+        else if ((pathsToSelect == null || !pathsToSelect.Any()) &&
+                 string.IsNullOrWhiteSpace(preferredTopPath))
+        {
+            // A new tab or an ordinary new-folder navigation starts at the top.
+            RestoreListViewTopIndexAfterBind(0);
         }
 
         // Re-reveal the first explicitly requested item once the update
@@ -158,11 +158,13 @@ public partial class MainForm
         if (pathsToSelect is { Count: > 0 } revealPaths && !tabTopRestoreApplied && string.IsNullOrWhiteSpace(preferredTopPath))
         {
             var revealSnapshot = revealPaths.ToList();
+            string tabId = _tabsController.ActiveTabId;
             try
             {
                 BeginInvoke((Action)(() =>
                 {
-                    if (IsDisposed || Disposing || _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
+                    if (!IsCurrentViewportContext(tabId, path) ||
+                        IsDisposed || Disposing || _listView == null || _listView.IsDisposed || !_listView.IsHandleCreated)
                         return;
                     if (!string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase))
                         return;
@@ -212,25 +214,15 @@ public partial class MainForm
                 _statusBar?.Refresh();
         }
         catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-        if (!_navigationFreezeActive && ListViewportNeedsRepair())
+        if (!isTabNavigation && !_navigationFreezeActive && ListViewportNeedsRepair())
             EnsureListViewportAndPaint($"{scope}-post");
 
         if (!IsTileView && !string.IsNullOrWhiteSpace(preferredTopPath))
         {
             int topIndex = State.Items.FindIndex(item =>
                 string.Equals(item.FullPath, preferredTopPath, StringComparison.OrdinalIgnoreCase));
-            if (topIndex >= 0 && topIndex < _listView.VirtualListSize)
-            {
-                try
-                {
-                    _listView.TopItem = _listView.Items[topIndex];
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"Restore streaming top row failed: {ex.Message}");
-                    try { _listView.EnsureVisible(topIndex); } catch (Exception __ex) { Debug.WriteLine(__ex); }
-                }
-            }
+            if (topIndex >= 0 && topIndex < State.Items.Count)
+                RestoreListViewTopIndexAfterBind(topIndex);
         }
 
         NavigationDebugLogger.Log($"{scope}#{navTraceId} DONE totalMs={totalSw.ElapsedMilliseconds} items={State.Items.Count}");

@@ -53,7 +53,7 @@ public partial class MainForm
         return true;
     }
 
-    private void SelectItems(List<string> paths)
+    private void SelectItems(List<string> paths, bool ensureVisible = true)
     {
         if (paths == null || paths.Count == 0) return;
 
@@ -88,7 +88,8 @@ public partial class MainForm
                 _listView.SelectedIndices.Add(i);
                 if (!firstFound)
                 {
-                    _listView.EnsureVisible(i);
+                    if (ensureVisible)
+                        _listView.EnsureVisible(i);
                     _listView.FocusedItem = _listView.Items[i]; // Virtual mode: this accesses the item via retriever
                     firstFound = true;
                 }

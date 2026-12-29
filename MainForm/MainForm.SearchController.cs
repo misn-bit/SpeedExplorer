@@ -375,26 +375,8 @@ public partial class MainForm
                 _owner.FileListView.EndUpdate();
             }
 
-            // Force viewport reset and full repaint after cancelling search to avoid stale top-index artifacts.
-            _owner.BeginInvoke((Action)(() =>
-            {
-                if (_owner.FileListView == null || _owner.FileListView.IsDisposed || !_owner.FileListView.IsHandleCreated)
-                    return;
-
-                try
-                {
-                    _owner.FileListView.SelectedIndices.Clear();
-                    _owner.FileListView.VirtualListSize = State.Items.Count;
-                    if (State.Items.Count > 0)
-                    {
-                        try { SendMessage(_owner.FileListView.Handle, 0x1013 /* LVM_ENSUREVISIBLE */, 0, 0); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                        try { _owner.FileListView.EnsureVisible(0); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-                    }
-                    _owner.FileListView.Invalidate();
-                    _owner.FileListView.Update();
-                }
-                catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
-            }));
+            // Use the same tab-scoped, single-frame reset as search navigation.
+            _owner.ResetListViewportTopAsync(0, "CLEAR-search");
 
             _owner.StatusLabel.Text = string.Format(Localization.T("status_ready_items"), State.Items.Count);
             RefreshProgressRow();
