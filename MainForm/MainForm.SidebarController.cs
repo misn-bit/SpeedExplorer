@@ -11,7 +11,7 @@ namespace SpeedExplorer;
 
 public partial class MainForm
 {
-    private sealed class SidebarController
+    internal sealed class SidebarController
     {
         private readonly MainForm _owner;
         private TreeView? _tree;
@@ -537,6 +537,58 @@ public partial class MainForm
 
         private List<string> _lastRecentFolders = new();
 
+        // Replace the recent block in place. `insertAt` is used only when no
+        // recent separator exists yet.
+        internal static void ReplaceRecentBlock(TreeNodeCollection nodes, List<TreeNode> newNodes, int insertAt, Action<TreeNode> decorate, Color separatorColor)
+        {
+            int sepIndex = -1, blockEnd = -1;
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                if (IsSeparatorNode(nodes[i], out var blockId))
+                {
+                    if (sepIndex < 0 && blockId == "recent")
+                    {
+                        sepIndex = i;
+                        blockEnd = nodes.Count; // until next separator, or end
+                    }
+                    else if (sepIndex >= 0 && blockEnd > 0)
+                    {
+                        blockEnd = i; // next block starts here
+                        break;
+                    }
+                }
+            }
+
+            if (sepIndex < 0)
+            {
+                if (newNodes.Count == 0) return;
+                nodes.Insert(insertAt, new TreeNode("") { ForeColor = separatorColor, Tag = CreateSeparatorTag("recent") });
+                for (int i = 0; i < newNodes.Count; i++)
+                {
+                    decorate(newNodes[i]);
+                    nodes.Insert(insertAt + 1 + i, newNodes[i]);
+                }
+            }
+            else
+            {
+                // Remove only the old recent nodes: indices (sepIndex, blockEnd).
+                for (int i = blockEnd - 1; i > sepIndex; i--)
+                    nodes.RemoveAt(i);
+                if (newNodes.Count == 0)
+                {
+                    nodes.RemoveAt(sepIndex);
+                }
+                else
+                {
+                    for (int i = 0; i < newNodes.Count; i++)
+                    {
+                        decorate(newNodes[i]);
+                        nodes.Insert(sepIndex + 1 + i, newNodes[i]);
+                    }
+                }
+            }
+        }
+
         // Replace only the recent block in place, so other nodes and the scroll
         // position (including partial-node offsets) are untouched.
         public void RefreshRecentFolders()
@@ -564,64 +616,18 @@ public partial class MainForm
             _tree.BeginUpdate();
             try
             {
-                int sepIndex = -1, blockEnd = -1;
+                int insertAt = _tree.Nodes.Count;
+                var order = GetSidebarBlockOrder();
+                int recentIdx = order.IndexOf("recent");
                 for (int i = 0; i < _tree.Nodes.Count; i++)
                 {
-                    if (IsSeparatorNode(_tree.Nodes[i], out var blockId))
+                    if (IsSeparatorNode(_tree.Nodes[i], out var blockId) && order.IndexOf(blockId) > recentIdx)
                     {
-                        if (sepIndex < 0 && blockId == "recent")
-                        {
-                            sepIndex = i;
-                            blockEnd = _tree.Nodes.Count; // until next separator, or end
-                        }
-                        else if (sepIndex >= 0 && blockEnd > 0)
-                        {
-                            blockEnd = i; // next block starts here
-                            break;
-                        }
+                        insertAt = i;
+                        break;
                     }
                 }
-
-                if (sepIndex < 0)
-                {
-                    if (newNodes.Count == 0) return;
-                    // Insert a new recent block after the previous block in block order.
-                    var order = GetSidebarBlockOrder();
-                    int recentIdx = order.IndexOf("recent");
-                    int insertAt = _tree.Nodes.Count;
-                    for (int i = 0; i < _tree.Nodes.Count; i++)
-                    {
-                        if (IsSeparatorNode(_tree.Nodes[i], out var blockId))
-                        {
-                            int idx = order.IndexOf(blockId);
-                            if (idx >= 0 && idx > recentIdx) { insertAt = i; break; }
-                        }
-                    }
-                    _tree.Nodes.Insert(insertAt, new TreeNode("") { ForeColor = _owner.BorderStrongColor, Tag = CreateSeparatorTag("recent") });
-                    for (int i = 0; i < newNodes.Count; i++)
-                    {
-                        SetSidebarSystemImage(newNodes[i]);
-                        _tree.Nodes.Insert(insertAt + 1 + i, newNodes[i]);
-                    }
-                }
-                else
-                {
-                    // Remove only the old recent nodes: indices (sepIndex, blockEnd).
-                    for (int i = blockEnd - 1; i > sepIndex; i--)
-                        _tree.Nodes.RemoveAt(i);
-                    if (newNodes.Count == 0)
-                    {
-                        _tree.Nodes.RemoveAt(sepIndex);
-                    }
-                    else
-                    {
-                        for (int i = 0; i < newNodes.Count; i++)
-                        {
-                            SetSidebarSystemImage(newNodes[i]);
-                            _tree.Nodes.Insert(sepIndex + 1 + i, newNodes[i]);
-                        }
-                    }
-                }
+                ReplaceRecentBlock(_tree.Nodes, newNodes, insertAt, SetSidebarSystemImage, _owner.BorderStrongColor);
             }
             finally
             {
