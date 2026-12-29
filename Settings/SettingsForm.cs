@@ -686,9 +686,25 @@ public class SettingsForm : Form
 
         var honorableMention = new SettingsGroup();
         honorableMention.AddRow("Claude Sonnet 5.6", string.Empty, CloneHost());
-        honorableMention.Margin = new Padding(0, 0, 0, 16);
+        honorableMention.Margin = new Padding(0, 0, 0, 24);
         _aboutSection.Controls.Add(PageLabel(Localization.T("honorable_mention")));
         _aboutSection.Controls.Add(honorableMention);
+
+        var github = new SettingsGroup();
+        var githubLink = new LinkLabel
+        {
+            Text = "https://github.com/misn-bit/SpeedExplorer",
+            AutoSize = true,
+            LinkColor = Color.DodgerBlue,
+            ActiveLinkColor = Color.DeepSkyBlue,
+            LinkBehavior = LinkBehavior.NeverUnderline,
+            Cursor = Cursors.Hand,
+            Margin = Padding.Empty
+        };
+        githubLink.LinkClicked += (_, _) => OpenGithubPage();
+        github.AddRow(Localization.T("github_page"), string.Empty, githubLink);
+        github.Margin = new Padding(0, 0, 0, 16);
+        _aboutSection.Controls.Add(github);
 
         var misc = new SettingsGroup();
         misc.AddButton(Localization.T("directed_by"), string.Empty, Localization.T("view_license"), ButtonKind.Secondary, ViewLicense);
@@ -786,6 +802,18 @@ public class SettingsForm : Form
         catch (Exception ex)
         {
             MessageBox.Show($"Could not open LICENSE: {ex.Message}", "Error");
+        }
+    }
+
+    private void OpenGithubPage()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://github.com/misn-bit/SpeedExplorer") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
         }
     }
 
