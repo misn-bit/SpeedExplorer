@@ -654,6 +654,15 @@ public class SettingsForm : Form
 
         _aboutSection.Controls.Add(PageLabel(Localization.T("about_title")));
 
+        var devNote = new Label
+        {
+            Text = Localization.T("about_dev_note"),
+            AutoSize = true,
+            Tag = "dim",
+            Margin = new Padding(2, 0, 0, 10)
+        };
+        _aboutSection.Controls.Add(devNote);
+
         var antigravity = new SettingsGroup();
         foreach (var model in new[] { "Claude Opus 4.6", "Claude Opus 4.5", "Gemini 3.1 Pro", "Gemini 3.0 Pro", "Gemini 3.0 Flash" })
             antigravity.AddRow(model, string.Empty, CloneHost());
@@ -666,9 +675,17 @@ public class SettingsForm : Form
         _aboutSection.Controls.Add(PageLabel(Localization.T("codex")));
         _aboutSection.Controls.Add(codex);
 
+        var localModels = new SettingsGroup();
+        localModels.AddRow(Localization.T("about_qwen3_27b"), string.Empty, CloneHost());
+        localModels.AddRow(Localization.T("about_qwen4_35b_a3b"), string.Empty, CloneHost());
+        localModels.AddRow(Localization.T("local_model_1"), string.Empty, CloneHost());
+        localModels.AddRow(Localization.T("local_model_2"), string.Empty, CloneHost());
+        localModels.Margin = new Padding(0, 0, 0, 16);
+        _aboutSection.Controls.Add(PageLabel(Localization.T("local_models")));
+        _aboutSection.Controls.Add(localModels);
+
         var honorableMention = new SettingsGroup();
-        honorableMention.AddRow(Localization.T("ran_locally"), string.Empty, CloneHost());
-        honorableMention.AddRow(Localization.T("about_qwen_pi"), string.Empty, CloneHost());
+        honorableMention.AddRow("Claude Sonnet 5.6", string.Empty, CloneHost());
         honorableMention.Margin = new Padding(0, 0, 0, 16);
         _aboutSection.Controls.Add(PageLabel(Localization.T("honorable_mention")));
         _aboutSection.Controls.Add(honorableMention);
