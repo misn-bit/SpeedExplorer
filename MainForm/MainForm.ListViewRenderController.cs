@@ -304,10 +304,14 @@ public partial class MainForm
                 if (col == 0)
                 {
                     // LVM_GETSUBITEMRECT for subitem zero returns the
-                    // parent item's bounds, which span the row.
+                    // parent item's bounds, which span the row. Cap by the
+                    // native row bounds too: when the next column is resized
+                    // over the name column, Columns[0].Width can be wider
+                    // than the visible cell, so the name must ellipsize to
+                    // the narrower visible width instead of stretching.
                     cellBounds = new Rectangle(
                         e.Bounds.X, e.Bounds.Y,
-                        _owner._listView.Columns[0].Width, e.Bounds.Height);
+                        Math.Min(_owner._listView.Columns[0].Width, e.Bounds.Width), e.Bounds.Height);
                 }
                 else
                 {
@@ -481,47 +485,68 @@ public partial class MainForm
                     : _owner.ForeColor_Dark);
 
             var textX = x + iconWidth;
-            var textRect = new Rectangle(textX, bounds.Y, bounds.Width - (textX - bounds.X), bounds.Height);
-            if (s.ShowIcons && s.UseEmojiIcons && drawItem.ImageKey == "_emoji_" &&
-                TryGetEmojiPrefix(displayText, out var emoji, out _))
+            int textWidth = bounds.Width - (textX - bounds.X);
+            if (textWidth <= 0)
+                return;
+            var textRect = new Rectangle(textX, bounds.Y, textWidth, bounds.Height);
+            var nameFont = isProgressRow ? _gdi.ItalicFont(_owner._listView.Font) : _owner._listView.Font;
+            string emoji = "";
+            bool useEmojiRenderer = s.ShowIcons && s.UseEmojiIcons && drawItem.ImageKey == "_emoji_" &&
+                TryGetEmojiPrefix(displayText, out emoji, out _);
+            string name = useEmojiRenderer && drawItem.Tag is FileItem fileItem
+                ? emoji + " " + fileItem.Name
+                : displayText;
+            // Plain names keep GDI+ DrawString (SfNear) to preserve the
+            // original font rendering; only emoji names use TextRenderer,
+            // which GDI+ cannot render correctly. But DrawString's
+            // EllipsisCharacter trimming is unreliable when the name
+            // outgrows the cell (it can spread letters instead of
+            // ellipsizing), so pre-truncate plain names to the measured
+            // cell width first, then draw only the truncated text.
+            if (useEmojiRenderer || EmojiTextRenderer.ContainsEmoji(name))
             {
-                var emojiFont = _gdi.EmojiFont(_owner._listView.Font);
-                var nameFont = isProgressRow ? _gdi.ItalicFont(_owner._listView.Font) : _owner._listView.Font;
-                string name = drawItem.Tag is FileItem fileItem
-                    ? emoji + " " + fileItem.Name
-                    : displayText;
+                var state = g.Save();
+                g.SetClip(textRect);
                 EmojiTextRenderer.Draw(
                     g,
                     name,
                     nameFont,
-                    emojiFont,
+                    _gdi.EmojiFont(_owner._listView.Font),
                     textBrush.Color,
                     textRect,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
                     TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                g.Restore(state);
             }
             else
             {
-                var drawFont = isProgressRow
-                    ? _gdi.ItalicFont(_owner._listView.Font)
-                    : _owner._listView.Font;
-                if (EmojiTextRenderer.ContainsEmoji(displayText))
-                {
-                    EmojiTextRenderer.Draw(
-                        g,
-                        displayText,
-                        drawFont,
-                        _gdi.EmojiFont(_owner._listView.Font),
-                        textBrush.Color,
-                        textRect,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
-                        TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                }
-                else
-                {
-                    g.DrawString(displayText, drawFont, textBrush, textRect, SfNear);
-                }
+                string truncated = TruncateToWidth(g, name, nameFont, textWidth);
+                var state = g.Save();
+                g.SetClip(textRect);
+                g.DrawString(truncated, nameFont, textBrush, textRect, SfNear);
+                g.Restore(state);
             }
+        }
+
+        // Longest prefix of text that, with "..." appended, fits in
+        // availableWidth when measured with font. Returns text unchanged
+        // if it already fits, and "..." (or "") if even that does not fit.
+        private static string TruncateToWidth(Graphics g, string text, Font font, int availableWidth)
+        {
+            if (g.MeasureString(text, font).Width <= availableWidth)
+                return text;
+            if (g.MeasureString("...", font).Width > availableWidth)
+                return "";
+            int lo = 0, hi = text.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                if (g.MeasureString(text.Substring(0, mid) + "...", font).Width <= availableWidth)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            return text.Substring(0, lo) + "...";
         }
     }
 }
