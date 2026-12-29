@@ -256,7 +256,6 @@ public partial class ImageViewerForm
             int value = rune.Value;
             if (value is >= 0x1F000 and <= 0x1FAFF
                 or >= 0x2600 and <= 0x27FF
-                or 0x00A9 or 0x00AE or 0x203C or 0x2049 or 0x2122 or 0x2139
                 or 0x3030 or 0x303D or 0x3297 or 0x3299)
             {
                 return true;
