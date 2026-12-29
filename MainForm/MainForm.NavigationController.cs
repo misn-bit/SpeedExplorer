@@ -592,7 +592,11 @@ public partial class MainForm
                 swEnum.Stop();
                 NavigationDebugLogger.Log($"NAV#{navTraceId} ENUM ms={swEnum.ElapsedMilliseconds} count={State.AllItems.Count}");
                 if (!string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase))
-                    ObserveTask(Task.Run(() => TryRegisterFolderInWindowsRecent(path)), $"NAV#{navTraceId} recent registration");
+                {
+                    var registration = Task.Run(() => TryRegisterFolderInWindowsRecent(path));
+                    _ = registration.ContinueWith(_ => BeginInvoke(() => _sidebarController.RefreshRecentFolders()));
+                    ObserveTask(registration, $"NAV#{navTraceId} recent registration");
+                }
                 QueueGenericIconsWarmup(State.AllItems);
 
                 // Sort and clone off the UI thread to avoid long freezes on huge folders

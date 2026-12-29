@@ -496,13 +496,33 @@ public partial class MainForm
             return nodes;
         }
 
+        private List<string> _lastRecentFolders = new();
+
+        // Rebuild only when the Windows Recent set actually changed, preserving selection.
+        public void RefreshRecentFolders()
+        {
+            if (_tree == null) return;
+            var current = GetRecentFolders(maxCount: 12);
+            if (current.Count == _lastRecentFolders.Count && current.SequenceEqual(_lastRecentFolders))
+                return;
+            var selectedPath = _tree.SelectedNode?.Tag as string;
+            PopulateSidebar();
+            if (!string.IsNullOrEmpty(selectedPath))
+                SelectSidebarNodeByPath(selectedPath);
+        }
+
         private List<TreeNode> CreateRecentFolderNodes()
         {
             var nodes = new List<TreeNode>();
             if (!AppSettings.Current.ShowSidebarRecent)
+            {
+                _lastRecentFolders = new List<string>();
                 return nodes;
+            }
 
-            foreach (var path in GetRecentFolders(maxCount: 12))
+            var recent = GetRecentFolders(maxCount: 12);
+            _lastRecentFolders = new List<string>(recent);
+            foreach (var path in recent)
             {
                 var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 var name = Path.GetFileName(trimmed);
