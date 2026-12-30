@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.IO.Compression;
-using System.Linq;
 using System.Windows.Forms;
 
 namespace SpeedExplorer;
@@ -146,21 +143,19 @@ public partial class MainForm
             return "";
         }
 
-        public void ExecuteWinRarAddPrompt(string[] paths)
+        public void ExecuteWinRarAddDialog(string[] paths)
         {
-            if (paths.Length == 0) return;
-            if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
+            if (paths.Length == 0 || !CanUseCurrentFolder()) return;
 
-            string defaultName = paths.Length == 1
-                ? Path.GetFileNameWithoutExtension(paths[0])
-                : Path.GetFileName(State.CurrentPath);
-            if (string.IsNullOrEmpty(defaultName) || defaultName == ":")
-                defaultName = "archive";
-
-            string? archiveBaseName = PromptArchiveBaseName(defaultName);
-            if (string.IsNullOrEmpty(archiveBaseName)) return;
-
-            ExecuteWinRarAdd(paths, archiveBaseName);
+            try
+            {
+                WinRarMenu.AddToArchive(_owner.Handle, paths);
+                ScheduleRefresh();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to open WinRAR Add to archive dialog: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         public void ExecuteWinRarExtractHere()
@@ -229,129 +224,6 @@ public partial class MainForm
             {
                 MessageBox.Show($"Failed to extract archive: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
-        }
-
-        private void ExecuteWinRarAdd(string[] paths, string archiveBaseName)
-        {
-            if (paths.Length == 0) return;
-            string winRarPath = GetWinRarPath();
-            if (string.IsNullOrEmpty(winRarPath))
-            {
-                MessageBox.Show("WinRAR not found on this system.", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
-
-            try
-            {
-            string archivePath = Path.Combine(State.CurrentPath, $"{archiveBaseName}.rar");
-                if (File.Exists(archivePath))
-                {
-                    var overwriteResult = MessageBox.Show(
-                        Localization.T("archive_overwrite_prompt"),
-                        Localization.T("add_to_archive"),
-                        MessageBoxButtons.YesNoCancel,
-                        MessageBoxIcon.Warning);
-                    if (overwriteResult == DialogResult.Cancel) return;
-                    if (overwriteResult == DialogResult.No)
-                    {
-            string uniqueName = _owner.GenerateUniqueName(State.CurrentPath, archiveBaseName, ".rar");
-            archivePath = Path.Combine(State.CurrentPath, uniqueName);
-                    }
-                }
-
-                string args = $"a -ep1 -r \"{archivePath}\"";
-                foreach (var p in paths)
-                    args += $" \"{p}\"";
-
-                Process.Start(new ProcessStartInfo(winRarPath, args)
-                {
-                WorkingDirectory = State.CurrentPath,
-                    UseShellExecute = true
-                });
-
-                ScheduleRefresh();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to execute WinRAR: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        private string? PromptArchiveBaseName(string defaultBaseName)
-        {
-            using var dialog = new Form
-            {
-                Text = Localization.T("add_to_archive"),
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent,
-                MinimizeBox = false,
-                MaximizeBox = false,
-                ShowInTaskbar = false,
-                ClientSize = new System.Drawing.Size(_owner.Scale(420), _owner.Scale(130)),
-                BackColor = Color.FromArgb(45, 45, 45),
-                ForeColor = Color.White
-            };
-
-            var promptLabel = new Label
-            {
-                Text = Localization.T("archive_name_prompt"),
-                AutoSize = false,
-                Dock = DockStyle.Top,
-                Height = _owner.Scale(24),
-                Padding = new Padding(_owner.Scale(12), _owner.Scale(10), _owner.Scale(12), 0)
-            };
-
-            var input = new TextBox
-            {
-                Dock = DockStyle.Top,
-                Margin = new Padding(_owner.Scale(12)),
-                Text = $"{defaultBaseName}.rar",
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            input.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter)
-                {
-                    e.SuppressKeyPress = true;
-                    dialog.DialogResult = DialogResult.OK;
-                    dialog.Close();
-                }
-            };
-
-            var buttonPanel = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = _owner.Scale(44),
-                FlowDirection = FlowDirection.RightToLeft,
-                Padding = new Padding(_owner.Scale(8))
-            };
-
-            var ok = new Button { Text = Localization.T("ok"), DialogResult = DialogResult.OK, Width = _owner.Scale(96) };
-            var cancel = new Button { Text = Localization.T("cancel"), DialogResult = DialogResult.Cancel, Width = _owner.Scale(96) };
-            buttonPanel.Controls.Add(ok);
-            buttonPanel.Controls.Add(cancel);
-
-            dialog.Controls.Add(buttonPanel);
-            dialog.Controls.Add(input);
-            dialog.Controls.Add(promptLabel);
-            dialog.AcceptButton = ok;
-            dialog.CancelButton = cancel;
-
-            if (dialog.ShowDialog(_owner) != DialogResult.OK) return null;
-
-            string typed = input.Text.Trim();
-            if (string.IsNullOrEmpty(typed)) return defaultBaseName;
-
-            string fileNameOnly = Path.GetFileName(typed);
-            if (fileNameOnly.EndsWith(".rar", StringComparison.OrdinalIgnoreCase))
-                fileNameOnly = fileNameOnly.Substring(0, fileNameOnly.Length - 4);
-            if (string.IsNullOrWhiteSpace(fileNameOnly))
-                fileNameOnly = defaultBaseName;
-
-            foreach (var c in Path.GetInvalidFileNameChars())
-                fileNameOnly = fileNameOnly.Replace(c, '_');
-
-            return fileNameOnly;
         }
 
         private bool TryGetSingleArchive(string[] paths, bool zipOnly, out string archivePath)

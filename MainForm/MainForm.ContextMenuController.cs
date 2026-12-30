@@ -113,7 +113,7 @@ public partial class MainForm
 
             // WinRAR
             _winRarSubMenu = new ToolStripMenuItem(Localization.T("winrar")) { Visible = false };
-            _addToArchiveItem = new ToolStripMenuItem(Localization.T("add_to_archive"), null, (s, e) => _owner.ExecuteWinRarAddPrompt(_owner.GetSelectedPaths()));
+            _addToArchiveItem = new ToolStripMenuItem(Localization.T("add_to_archive"), null, (s, e) => _owner.ExecuteWinRarAddDialog(_owner.GetSelectedPaths()));
             _winRarExtractHereItem = new ToolStripMenuItem(Localization.T("extract_here"), null, (s, e) => _owner.ExecuteWinRarExtractHere());
             _winRarExtractToNamedItem = new ToolStripMenuItem(Localization.T("extract_to_named"), null, (s, e) => _owner.ExecuteWinRarExtractToNamedFolder());
             _winRarExtractToItem = new ToolStripMenuItem(Localization.T("extract_to"), null, (s, e) => _owner.ExecuteWinRarExtractTo());

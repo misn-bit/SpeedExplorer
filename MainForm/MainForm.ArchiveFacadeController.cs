@@ -28,7 +28,7 @@ public partial class MainForm
         return ext is ".rar" or ".zip" or ".7z" or ".tar" or ".gz" or ".bz2" or ".xz";
     }
 
-    private void ExecuteWinRarAddPrompt(string[] paths) => _archiveController.ExecuteWinRarAddPrompt(paths);
+    private void ExecuteWinRarAddDialog(string[] paths) => _archiveController.ExecuteWinRarAddDialog(paths);
 
     private void ExecuteWinRarExtractHere() => _archiveController.ExecuteWinRarExtractHere();
 
