@@ -21,6 +21,7 @@ public partial class MainForm
                 panel.Dispose();
             _tabStrip.Controls.Clear();
             _tabPanelsById.Clear();
+            _tabHoverCloseButton = null;
 
             var layout = ComputeTabStripLayout();
             if (_tabOverflowButton != null) _tabOverflowButton.Visible = layout.ShowOverflow;
@@ -56,15 +57,17 @@ public partial class MainForm
                 };
                 title.Tag = "title";
 
-                var close = new Label
+                var close = new TabCloseLabel
                 {
                     Text = "×",
                     ForeColor = _owner.SecondaryForeColor,
                     AutoSize = false,
                     TextAlign = ContentAlignment.MiddleCenter,
                     Font = new Font("Segoe UI Symbol", 11, FontStyle.Bold),
-                    Size = new Size(_owner.Scale(20), _owner.Scale(20)),
-                    Location = new Point(tabPanel.Width - _owner.Scale(25), _owner.Scale(3)),
+                    // 22 logical px: room for the 20px hover highlight to sit
+                    // centered on the ink without clipping (see TabCloseLabel).
+                    Size = new Size(_owner.Scale(22), _owner.Scale(22)),
+                    Location = new Point(tabPanel.Width - _owner.Scale(27), _owner.Scale(3)),
                     Cursor = Cursors.Hand
                 };
 
@@ -83,6 +86,9 @@ public partial class MainForm
                 tabPanel.MouseUp += Tab_MouseUp;
                 title.MouseUp += Tab_MouseUp;
                 close.MouseUp += Tab_MouseUp;
+
+                close.MouseEnter += (s, e) => SetTabCloseHover(close, hovered: true);
+                close.MouseLeave += (s, e) => SetTabCloseHover(close, hovered: false);
 
                 tabPanel.Controls.Add(title);
                 tabPanel.Controls.Add(close);
@@ -129,7 +135,12 @@ public partial class MainForm
                     }
                     else if (c is Label close && close.Text == "×")
                     {
-                        close.ForeColor = _owner.SecondaryForeColor;
+                        // Keep the hover highlight in sync with the current
+                        // theme and tab background when the mouse rests on it.
+                        if (ReferenceEquals(close, _tabHoverCloseButton) && !_tabDragStarted)
+                            SetTabCloseHover(close, hovered: true);
+                        else
+                            close.ForeColor = _owner.SecondaryForeColor;
                     }
                 }
                 panel.Invalidate();
@@ -160,6 +171,40 @@ public partial class MainForm
             => _owner._searchController.IsTabSearchInProgress(tab.Id)
                 ? $"... {tab.Title}"
                 : tab.Title;
+
+        // Hover highlight for a tab's close ×: a soft, button-like fill that
+        // adapts to the tab's own background so it reads on both active and
+        // inactive tabs in either theme. The fill is centered on the glyph's
+        // ink by TabCloseLabel itself.
+        private void SetTabCloseHover(Label close, bool hovered)
+        {
+            if (close is not TabCloseLabel btn || btn.IsDisposed) return;
+
+            if (hovered)
+            {
+                if (_tabDragStarted) return; // no highlight while a tab is being dragged
+                _tabHoverCloseButton = close;
+                btn.Hovered = true;
+                btn.HoverFill = GetTabCloseHoverColor(close);
+                btn.HoverForeColor = _owner.ForeColor_Dark;
+            }
+            else
+            {
+                if (ReferenceEquals(_tabHoverCloseButton, close))
+                    _tabHoverCloseButton = null;
+                btn.Hovered = false;
+                btn.ForeColor = _owner.SecondaryForeColor;
+            }
+            btn.Invalidate();
+        }
+
+        private Color GetTabCloseHoverColor(Label close)
+        {
+            var tabBack = close.Parent?.BackColor ?? _owner.TitleBarColor;
+            return _owner._themeController.IsDarkTheme
+                ? BlendColor(tabBack, Color.White, 0.15)
+                : _owner.ControlHoverColor;
+        }
 
         private bool _syncingTabStripWidth;
 
@@ -214,8 +259,8 @@ public partial class MainForm
                     }
                     else if (c is Label close && close.Text == "×")
                     {
-                        close.Size = new Size(_owner.Scale(20), _owner.Scale(20));
-                        close.Location = new Point(panel.Width - _owner.Scale(25), _owner.Scale(3));
+                        close.Size = new Size(_owner.Scale(22), _owner.Scale(22));
+                        close.Location = new Point(panel.Width - _owner.Scale(27), _owner.Scale(3));
                     }
                 }
             }
@@ -404,6 +449,14 @@ public partial class MainForm
             _tabPanelsById.TryGetValue(tab.Id, out var sourcePanel);
             if (sourcePanel != null && sourcePanel.IsDisposed)
                 sourcePanel = null;
+
+            // The source tab gets a ghosted look while dragged; drop any hover
+            // highlight resting on its close button so the two don't clash.
+            if (_tabHoverCloseButton is { IsDisposed: false } hoveredClose &&
+                sourcePanel != null && ReferenceEquals(hoveredClose.Parent, sourcePanel))
+            {
+                SetTabCloseHover(hoveredClose, hovered: false);
+            }
 
             var size = sourcePanel != null
                 ? new Size(sourcePanel.Width, sourcePanel.Height)
