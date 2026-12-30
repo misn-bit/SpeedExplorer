@@ -45,10 +45,6 @@ public partial class MainForm
         private Rectangle? _tabDragSnapBounds;
         private bool _tabDragSnapMaximize;
 
-        // The close × currently showing its hover highlight; theme changes and
-        // tab switches re-apply the highlight to this control (see TabsStrip).
-        private Label? _tabHoverCloseButton;
-
         private Button? _addTabButton;
         private Button? _tabOverflowButton;
         private readonly LatestRequest _tabLoadRequests = new();
