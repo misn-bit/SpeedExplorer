@@ -594,7 +594,9 @@ public partial class MainForm
                 if (!string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase))
                 {
                     var registration = Task.Run(() => TryRegisterFolderInWindowsRecent(path));
-                    _ = registration.ContinueWith(_ => BeginInvoke(() => _sidebarController.RefreshRecentFolders()));
+                    // RefreshRecentFoldersAsync scans the Recent folder on a worker
+                    // thread and marshals only the node swap back to the UI thread.
+                    _ = registration.ContinueWith(_ => _sidebarController.RefreshRecentFoldersAsync());
                     ObserveTask(registration, $"NAV#{navTraceId} recent registration");
                 }
                 QueueGenericIconsWarmup(State.AllItems);

@@ -5,6 +5,8 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace SpeedExplorer;
@@ -536,6 +538,14 @@ public partial class MainForm
         }
 
         private List<string> _lastRecentFolders = new();
+        private int _recentRefreshGeneration;
+
+        private sealed class RecentRefreshState
+        {
+            public string? SelectedPath;
+            public (string? Tag, int Index, int Occurrence) Top;
+            public bool ShowFullPaths;
+        }
 
         // Replace the recent block in place. `insertAt` is used only when no
         // recent separator exists yet.
@@ -589,19 +599,64 @@ public partial class MainForm
             }
         }
 
-        // Replace only the recent block in place, so other nodes and the scroll
-        // position (including partial-node offsets) are untouched.
-        public void RefreshRecentFolders()
+        // Refresh the recent block without blocking the UI thread. Scanning the
+        // Windows "Recent" folder (enumerating .lnk files and parsing each via
+        // WScript.Shell COM) is far too slow to run on the UI thread, so it
+        // happens on a worker thread and only the cheap node swap is marshaled
+        // back. A generation counter drops stale results when the user
+        // navigates several times in quick succession.
+        public void RefreshRecentFoldersAsync()
         {
-            if (_tree == null) return;
-            var current = GetRecentFolders(maxCount: 12);
+            var tree = _tree;
+            if (tree is null || tree.IsDisposed || !tree.IsHandleCreated) return;
+
+            int generation = Interlocked.Increment(ref _recentRefreshGeneration);
+
+            try
+            {
+                tree.BeginInvoke(new Action(() =>
+                {
+                    if (generation != Volatile.Read(ref _recentRefreshGeneration)) return;
+                    if (_tree is not { IsDisposed: false, IsHandleCreated: true } t) return;
+
+                    var state = new RecentRefreshState
+                    {
+                        SelectedPath = t.SelectedNode?.Tag as string,
+                        Top = CaptureSidebarTop(),
+                        ShowFullPaths = AppSettings.Current.ShowFullPathsInSidebar
+                    };
+
+                    _ = Task.Run(() => GetRecentFolders(maxCount: 12)).ContinueWith(scan =>
+                    {
+                        if (scan.IsCanceled || scan.IsFaulted) return;
+                        var current = scan.Result;
+                        if (_tree is not { IsDisposed: false, IsHandleCreated: true } t2) return;
+                        try
+                        {
+                            t2.BeginInvoke(new Action(() => ApplyRecentFolders(current, state, generation)));
+                        }
+                        catch (InvalidOperationException) { /* handle/form destroyed mid-flight (ObjectDisposedException derives from this in .NET 10) */ }
+                    }, TaskScheduler.Default);
+                }));
+            }
+            catch (InvalidOperationException) { /* handle/form destroyed mid-flight (ObjectDisposedException derives from this in .NET 10) */ }
+        }
+
+        // Applies a freshly scanned recent-folder list to the tree. Runs on the
+        // UI thread; only node swapping happens here, no disk/COM work.
+        private void ApplyRecentFolders(List<string> scanned, RecentRefreshState state, int generation)
+        {
+            if (_tree is not { IsDisposed: false } tree) return;
+            if (generation != Volatile.Read(ref _recentRefreshGeneration)) return;
+
+            var current = AppSettings.Current.ShowSidebarRecent ? scanned : new List<string>();
             if (current.Count == _lastRecentFolders.Count && current.SequenceEqual(_lastRecentFolders))
             {
                 // Self-heal: if the tree already holds duplicate/stale recent nodes
                 // (e.g. from the old removal bug), rebuild the block anyway.
                 int inTree = 0;
                 bool inRecent = false;
-                foreach (TreeNode n in _tree.Nodes)
+                foreach (TreeNode n in tree.Nodes)
                 {
                     if (IsSeparatorNode(n, out var bid)) { inRecent = bid == "recent"; continue; }
                     if (inRecent) inTree++;
@@ -609,54 +664,58 @@ public partial class MainForm
                 if (inTree == current.Count) return;
             }
 
-            var selectedPath = _tree.SelectedNode?.Tag as string;
-            var top = CaptureSidebarTop();
-            var newNodes = CreateRecentFolderNodes(); // updates _lastRecentFolders
+            _lastRecentFolders = new List<string>(current);
+            var newNodes = CreateRecentFolderNodesFrom(current, state.ShowFullPaths);
 
-            _tree.BeginUpdate();
+            tree.BeginUpdate();
             try
             {
-                int insertAt = _tree.Nodes.Count;
+                int insertAt = tree.Nodes.Count;
                 var order = GetSidebarBlockOrder();
                 int recentIdx = order.IndexOf("recent");
-                for (int i = 0; i < _tree.Nodes.Count; i++)
+                for (int i = 0; i < tree.Nodes.Count; i++)
                 {
-                    if (IsSeparatorNode(_tree.Nodes[i], out var blockId) && order.IndexOf(blockId) > recentIdx)
+                    if (IsSeparatorNode(tree.Nodes[i], out var blockId) && order.IndexOf(blockId) > recentIdx)
                     {
                         insertAt = i;
                         break;
                     }
                 }
-                ReplaceRecentBlock(_tree.Nodes, newNodes, insertAt, SetSidebarSystemImage, _owner.BorderStrongColor);
+                ReplaceRecentBlock(tree.Nodes, newNodes, insertAt, SetSidebarSystemImage, _owner.BorderStrongColor);
             }
             finally
             {
-                _tree.EndUpdate();
+                tree.EndUpdate();
             }
             PruneSidebarSystemImages();
-            ApplySidebarScrollbars(_tree);
-            RestoreSidebarTop(top);
-            if (!string.IsNullOrEmpty(selectedPath))
-                SelectSidebarNodeByPath(selectedPath);
+            ApplySidebarScrollbars(tree);
+            RestoreSidebarTop(state.Top);
+            if (!string.IsNullOrEmpty(state.SelectedPath))
+                SelectSidebarNodeByPath(state.SelectedPath);
         }
 
         private List<TreeNode> CreateRecentFolderNodes()
         {
-            var nodes = new List<TreeNode>();
             if (!AppSettings.Current.ShowSidebarRecent)
             {
                 _lastRecentFolders = new List<string>();
-                return nodes;
+                return new List<TreeNode>();
             }
 
             var recent = GetRecentFolders(maxCount: 12);
             _lastRecentFolders = new List<string>(recent);
+            return CreateRecentFolderNodesFrom(recent, AppSettings.Current.ShowFullPathsInSidebar);
+        }
+
+        private static List<TreeNode> CreateRecentFolderNodesFrom(List<string> recent, bool showFullPaths)
+        {
+            var nodes = new List<TreeNode>(recent.Count);
             foreach (var path in recent)
             {
                 var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 var name = Path.GetFileName(trimmed);
                 if (string.IsNullOrWhiteSpace(name)) name = path;
-                string label = AppSettings.Current.ShowFullPathsInSidebar ? path : name;
+                string label = showFullPaths ? path : name;
                 nodes.Add(new TreeNode($"🕘 {label}") { Tag = path });
             }
             return nodes;
