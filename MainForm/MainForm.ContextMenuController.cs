@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.IO;
@@ -46,12 +47,14 @@ public partial class MainForm
 
         // ZIP items
         private readonly ToolStripMenuItem _extractHereItem;
+        private readonly ToolStripMenuItem _extractToNamedItem;
         private readonly ToolStripMenuItem _extractToItem;
         private readonly ToolStripMenuItem _createZipItem;
 
         // WinRAR items
         private readonly ToolStripMenuItem _addToArchiveItem;
         private readonly ToolStripMenuItem _winRarExtractHereItem;
+        private readonly ToolStripMenuItem _winRarExtractToNamedItem;
         private readonly ToolStripMenuItem _winRarExtractToItem;
 
         public ContextMenuController(MainForm owner)
@@ -103,16 +106,18 @@ public partial class MainForm
             // Archive (ZIP)
             _archiveSubMenu = new ToolStripMenuItem(Localization.T("archive")) { Visible = false };
             _extractHereItem = new ToolStripMenuItem(Localization.T("extract_here"), null, (s, e) => _owner.ExtractZipHere());
+            _extractToNamedItem = new ToolStripMenuItem(Localization.T("extract_to_named"), null, (s, e) => _owner.ExtractZipToNamedFolder());
             _extractToItem = new ToolStripMenuItem(Localization.T("extract_to"), null, (s, e) => _owner.ExtractZipToFolder());
             _createZipItem = new ToolStripMenuItem(Localization.T("create_zip"), null, (s, e) => _owner.CreateZipFromSelection());
-            _archiveSubMenu.DropDownItems.AddRange(new ToolStripItem[] { _extractHereItem, _extractToItem, new ToolStripSeparator(), _createZipItem });
+            _archiveSubMenu.DropDownItems.AddRange(new ToolStripItem[] { _extractHereItem, _extractToNamedItem, _extractToItem, new ToolStripSeparator(), _createZipItem });
 
             // WinRAR
             _winRarSubMenu = new ToolStripMenuItem(Localization.T("winrar")) { Visible = false };
             _addToArchiveItem = new ToolStripMenuItem(Localization.T("add_to_archive"), null, (s, e) => _owner.ExecuteWinRarAddPrompt(_owner.GetSelectedPaths()));
             _winRarExtractHereItem = new ToolStripMenuItem(Localization.T("extract_here"), null, (s, e) => _owner.ExecuteWinRarExtractHere());
+            _winRarExtractToNamedItem = new ToolStripMenuItem(Localization.T("extract_to_named"), null, (s, e) => _owner.ExecuteWinRarExtractToNamedFolder());
             _winRarExtractToItem = new ToolStripMenuItem(Localization.T("extract_to"), null, (s, e) => _owner.ExecuteWinRarExtractTo());
-            _winRarSubMenu.DropDownItems.AddRange(new ToolStripItem[] { _addToArchiveItem, new ToolStripSeparator(), _winRarExtractHereItem, _winRarExtractToItem });
+            _winRarSubMenu.DropDownItems.AddRange(new ToolStripItem[] { _addToArchiveItem, new ToolStripSeparator(), _winRarExtractHereItem, _winRarExtractToNamedItem, _winRarExtractToItem });
 
             _integrationsMenu = new ToolStripMenuItem(Localization.T("integrations")) { Visible = false };
 
@@ -189,6 +194,22 @@ public partial class MainForm
                     return candidate;
             }
             return "\u2026";
+        }
+
+        private static void RebuildDropDown(ToolStripMenuItem submenu, IEnumerable<ToolStripItem> items)
+        {
+            // ToolStripDropDown retains its previous width when items are only hidden.
+            // Rebuild it with the current visible items so a normal file does not inherit
+            // the width of an archive-only extraction item from the previous opening.
+            var itemsToAdd = items.ToList();
+            submenu.DropDownItems.Clear();
+            foreach (ToolStripItem item in itemsToAdd)
+            {
+                // Clearing a ToolStripItemCollection also clears item visibility.
+                item.Visible = true;
+                item.Available = true;
+                submenu.DropDownItems.Add(item);
+            }
         }
 
         public void ApplyTheme()
@@ -386,22 +407,61 @@ public partial class MainForm
             _aiProcessingSeparator.Visible = showAiProcessing;
 
             // Archive (ZIP)
-            bool isZip = hasSelection && paths.Length == 1 && IsZipFilePath(firstPath);
+            bool canExtract = !isShell && State.CurrentPath != ThisPcPath &&
+                              !_owner.IsSearchMode && Menu.SourceControl != _owner._sidebar;
+            bool isZip = hasSelection && paths.Length == 1 && File.Exists(firstPath) && IsZipFilePath(firstPath);
             _archiveSubMenu.Visible = !isShell && hasSelection && Menu.SourceControl != _owner._sidebar;
-            _extractHereItem.Visible = isZip;
-            _extractToItem.Visible = isZip;
+            _extractHereItem.Visible = isZip && canExtract;
+            _extractToNamedItem.Visible = isZip && canExtract;
+            if (isZip)
+                _extractToNamedItem.Text = string.Format(Localization.T("extract_to_named"), Path.GetFileNameWithoutExtension(paths[0]));
+            _extractToItem.Visible = isZip && canExtract;
             _createZipItem.Visible = hasSelection;
             _createZipItem.Enabled = canManipulate && paths.All(p => File.Exists(p) || Directory.Exists(p));
             _extractToItem.Text = Localization.T("extract_to");
 
+            var archiveItems = new List<ToolStripItem>();
+            if (isZip && canExtract)
+            {
+                archiveItems.Add(_extractHereItem);
+                archiveItems.Add(_extractToNamedItem);
+                archiveItems.Add(_extractToItem);
+            }
+            if (hasSelection)
+            {
+                if (archiveItems.Count > 0)
+                    archiveItems.Add(new ToolStripSeparator());
+                archiveItems.Add(_createZipItem);
+            }
+            RebuildDropDown(_archiveSubMenu, archiveItems);
+
             // WinRAR
             string winRarPath = _owner.GetWinRarPath();
             bool winRarExists = !string.IsNullOrEmpty(winRarPath);
-            bool allowWinRar = State.CurrentPath != ThisPcPath && !_owner.IsSearchMode;
-            _winRarSubMenu.Visible = allowWinRar && winRarExists && hasSelection && Menu.SourceControl != _owner._sidebar;
-            bool singleArchive = hasSelection && paths.Length == 1 && IsArchiveFilePath(firstPath);
+            bool allowWinRar = !isShell && State.CurrentPath != ThisPcPath && !_owner.IsSearchMode;
+            bool showWinRar = allowWinRar && winRarExists && hasSelection && Menu.SourceControl != _owner._sidebar;
+            _winRarSubMenu.Visible = showWinRar;
+            bool singleArchive = hasSelection && paths.Length == 1 && File.Exists(firstPath) && IsArchiveFilePath(firstPath);
             _winRarExtractHereItem.Visible = singleArchive;
+            _winRarExtractToNamedItem.Visible = singleArchive;
+            if (singleArchive)
+                _winRarExtractToNamedItem.Text = string.Format(Localization.T("extract_to_named"), Path.GetFileNameWithoutExtension(paths[0]));
             _winRarExtractToItem.Visible = singleArchive;
+            _addToArchiveItem.Visible = true;
+
+            var winRarItems = new List<ToolStripItem>();
+            if (showWinRar)
+            {
+                winRarItems.Add(_addToArchiveItem);
+                if (singleArchive)
+                {
+                    winRarItems.Add(new ToolStripSeparator());
+                    winRarItems.Add(_winRarExtractHereItem);
+                    winRarItems.Add(_winRarExtractToNamedItem);
+                    winRarItems.Add(_winRarExtractToItem);
+                }
+            }
+            RebuildDropDown(_winRarSubMenu, winRarItems);
 
             _propertiesItem.Visible = hasSelection || (!string.IsNullOrEmpty(State.CurrentPath) && State.CurrentPath != ThisPcPath);
 

@@ -24,21 +24,16 @@ public partial class MainForm
         public void ExtractZipHere()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1 || !IsZipFilePath(paths[0])) return;
-            if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
-            if (MessageBox.Show("Files may be overwritten. Continue?", "Extract Here", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
-                return;
-
-            string destination = State.CurrentPath;
-            RunArchiveOperation("Extract ZIP", "Extract Error",
-                (progress, token) => ZipArchiveService.ExtractAsync(paths[0], destination, progress, token));
+            if (!TryGetSingleArchive(paths, zipOnly: true, out string zipPath)) return;
+            if (!CanUseCurrentFolder()) return;
+            ExtractZipWithConfirmation(zipPath, State.CurrentPath, "Extract Here");
         }
 
         public void ExtractZipToFolder()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1 || !IsZipFilePath(paths[0])) return;
-            if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
+            if (!TryGetSingleArchive(paths, zipOnly: true, out string zipPath)) return;
+            if (!CanUseCurrentFolder()) return;
 
             using var fbd = new FolderBrowserDialog
             {
@@ -48,12 +43,16 @@ public partial class MainForm
                 ShowNewFolderButton = true
             };
             if (fbd.ShowDialog(_owner) != DialogResult.OK) return;
-            if (MessageBox.Show("Files may be overwritten. Continue?", "Extract ZIP", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
-                return;
+            ExtractZipWithConfirmation(zipPath, fbd.SelectedPath, "Extract ZIP");
+        }
 
-            string destination = fbd.SelectedPath;
-            RunArchiveOperation("Extract ZIP", "Extract Error",
-                (progress, token) => ZipArchiveService.ExtractAsync(paths[0], destination, progress, token));
+        public void ExtractZipToNamedFolder()
+        {
+            var paths = _owner.GetSelectedPaths();
+            if (!TryGetSingleArchive(paths, zipOnly: true, out string zipPath)) return;
+            if (!CanUseCurrentFolder()) return;
+            if (!TryGetNamedExtractionDestination(zipPath, State.CurrentPath, "Extract ZIP", out string destination)) return;
+            ExtractZipWithConfirmation(zipPath, destination, "Extract ZIP", Directory.Exists(destination));
         }
 
         public void CreateZipFromSelection()
@@ -80,6 +79,26 @@ public partial class MainForm
             string output = sfd.FileName;
             RunArchiveOperation("Create ZIP", "Archive Error",
                 (progress, token) => ZipArchiveService.CreateAsync(paths, output, CompressionLevel.Optimal, progress, token));
+        }
+
+        private void ExtractZipWithConfirmation(string zipPath, string destination, string title, bool confirmOverwrite = true)
+        {
+            if (confirmOverwrite &&
+                MessageBox.Show("Files may be overwritten. Continue?", title, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+                return;
+
+            try
+            {
+                Directory.CreateDirectory(destination);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to create destination folder: {ex.Message}", "Extract Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            RunArchiveOperation("Extract ZIP", "Extract Error",
+                (progress, token) => ZipArchiveService.ExtractAsync(zipPath, destination, progress, token));
         }
 
         private void RunArchiveOperation(string title, string errorTitle,
@@ -147,60 +166,25 @@ public partial class MainForm
         public void ExecuteWinRarExtractHere()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1) return;
-            string archivePath = paths[0];
-            if (!IsArchiveFilePath(archivePath)) return;
-            if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
+            if (!TryGetSingleArchive(paths, zipOnly: false, out string archivePath)) return;
+            if (!CanUseCurrentFolder()) return;
+            ExecuteWinRarExtract(archivePath, State.CurrentPath, State.CurrentPath, confirmOverwrite: true);
+        }
 
-            string winRarPath = GetWinRarPath();
-            if (string.IsNullOrEmpty(winRarPath))
-            {
-                MessageBox.Show("WinRAR not found on this system.", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
-
-            string baseName = Path.GetFileNameWithoutExtension(archivePath);
-            string destination = Path.Combine(State.CurrentPath, baseName);
-            if (Directory.Exists(destination))
-            {
-                var result = MessageBox.Show(
-                    "Destination folder already exists.\n\nYes: Extract into existing folder\nNo: Create a new folder\nCancel: Abort",
-                    "Extract Here",
-                    MessageBoxButtons.YesNoCancel,
-                    MessageBoxIcon.Warning);
-
-                if (result == DialogResult.Cancel) return;
-                if (result == DialogResult.No)
-                {
-            string uniqueName = _owner.GenerateUniqueName(State.CurrentPath, baseName, "");
-            destination = Path.Combine(State.CurrentPath, uniqueName);
-                }
-            }
-
-            Directory.CreateDirectory(destination);
-
-            try
-            {
-                string args = $"x \"{archivePath}\" \"{destination}\\\"";
-                Process.Start(new ProcessStartInfo(winRarPath, args)
-                {
-                WorkingDirectory = State.CurrentPath,
-                    UseShellExecute = true
-                });
-                ScheduleRefresh();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Failed to extract archive: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+        public void ExecuteWinRarExtractToNamedFolder()
+        {
+            var paths = _owner.GetSelectedPaths();
+            if (!TryGetSingleArchive(paths, zipOnly: false, out string archivePath)) return;
+            if (!CanUseCurrentFolder()) return;
+            if (!TryGetNamedExtractionDestination(archivePath, State.CurrentPath, "WinRAR Extract", out string destination)) return;
+            ExecuteWinRarExtract(archivePath, destination, State.CurrentPath, Directory.Exists(destination));
         }
 
         public void ExecuteWinRarExtractTo()
         {
             var paths = _owner.GetSelectedPaths();
-            if (paths.Length != 1) return;
-            string archivePath = paths[0];
-            if (!IsArchiveFilePath(archivePath)) return;
+            if (!TryGetSingleArchive(paths, zipOnly: false, out string archivePath)) return;
+            if (!CanUseCurrentFolder()) return;
 
             using var fbd = new FolderBrowserDialog
             {
@@ -210,8 +194,11 @@ public partial class MainForm
                 ShowNewFolderButton = true
             };
             if (fbd.ShowDialog(_owner) != DialogResult.OK) return;
-            string destination = fbd.SelectedPath;
+            ExecuteWinRarExtract(archivePath, fbd.SelectedPath, fbd.SelectedPath, confirmOverwrite: true);
+        }
 
+        private void ExecuteWinRarExtract(string archivePath, string destination, string workingDirectory, bool confirmOverwrite)
+        {
             string winRarPath = GetWinRarPath();
             if (string.IsNullOrEmpty(winRarPath))
             {
@@ -219,14 +206,23 @@ public partial class MainForm
                 return;
             }
 
+            if (confirmOverwrite &&
+                MessageBox.Show("Files may be overwritten. Continue?", "WinRAR Extract", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+                return;
+
             try
             {
-                string args = $"x \"{archivePath}\" \"{destination}\\\"";
-                Process.Start(new ProcessStartInfo(winRarPath, args)
+                Directory.CreateDirectory(destination);
+                var startInfo = new ProcessStartInfo
                 {
-                    WorkingDirectory = destination,
+                    FileName = winRarPath,
+                    WorkingDirectory = workingDirectory,
                     UseShellExecute = true
-                });
+                };
+                startInfo.ArgumentList.Add("x");
+                startInfo.ArgumentList.Add(archivePath);
+                startInfo.ArgumentList.Add(EnsureTrailingDirectorySeparator(destination));
+                Process.Start(startInfo);
                 ScheduleRefresh();
             }
             catch (Exception ex)
@@ -357,6 +353,69 @@ public partial class MainForm
 
             return fileNameOnly;
         }
+
+        private bool TryGetSingleArchive(string[] paths, bool zipOnly, out string archivePath)
+        {
+            archivePath = "";
+            if (paths.Length != 1 || !File.Exists(paths[0])) return false;
+
+            bool validExtension = zipOnly ? IsZipFilePath(paths[0]) : IsArchiveFilePath(paths[0]);
+            if (!validExtension) return false;
+
+            archivePath = paths[0];
+            return true;
+        }
+
+        private bool CanUseCurrentFolder()
+            => !string.IsNullOrWhiteSpace(State.CurrentPath) && State.CurrentPath != ThisPcPath && !_owner.IsSearchMode;
+
+        private bool TryGetNamedExtractionDestination(string archivePath, string currentDirectory, string title, out string destination)
+        {
+            destination = "";
+            try
+            {
+                destination = ArchivePathService.GetNamedExtractionDestination(archivePath, currentDirectory);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Invalid archive name: {ex.Message}", "Extract Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+
+            string baseName = Path.GetFileName(destination);
+            if (!File.Exists(destination) && !Directory.Exists(destination)) return true;
+
+            if (Directory.Exists(destination))
+            {
+                var result = MessageBox.Show(
+                    "Destination folder already exists.\n\nYes: Extract into existing folder\nNo: Create a new folder\nCancel: Abort",
+                    title,
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.Cancel) return false;
+                if (result == DialogResult.No)
+                {
+                    string uniqueName = _owner.GenerateUniqueName(currentDirectory, baseName, "");
+                    destination = Path.Combine(currentDirectory, uniqueName);
+                }
+                return true;
+            }
+
+            var fileResult = MessageBox.Show(
+                $"A file named \"{baseName}\" already exists.\n\nYes: Create a uniquely named folder\nNo: Abort",
+                title,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (fileResult != DialogResult.Yes) return false;
+
+            string uniqueFileName = _owner.GenerateUniqueName(currentDirectory, baseName, "");
+            destination = Path.Combine(currentDirectory, uniqueFileName);
+            return true;
+        }
+
+        private static string EnsureTrailingDirectorySeparator(string path)
+            => Path.EndsInDirectorySeparator(path) ? path : path + Path.DirectorySeparatorChar;
 
         private void ScheduleRefresh()
         {

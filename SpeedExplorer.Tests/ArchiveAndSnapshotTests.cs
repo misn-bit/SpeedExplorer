@@ -90,6 +90,42 @@ public sealed class ArchiveAndSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void NamedExtractionDestinationPreservesBaseNameAndUsesCurrentDirectory()
+    {
+        string currentDirectory = Path.Combine(_root, "current");
+        string zipArchive = Path.Combine(currentDirectory, "release.final.zip");
+        string rarArchive = Path.Combine(currentDirectory, "backup.rar");
+
+        Assert.Equal(
+            Path.Combine(currentDirectory, "release.final"),
+            ArchivePathService.GetNamedExtractionDestination(zipArchive, currentDirectory));
+        Assert.Equal(
+            Path.Combine(currentDirectory, "backup"),
+            ArchivePathService.GetNamedExtractionDestination(rarArchive, currentDirectory));
+    }
+
+    [Fact]
+    public async Task NamedExtractionDestinationExtractsIntoArchiveNamedFolder()
+    {
+        string currentDirectory = Path.Combine(_root, "current");
+        Directory.CreateDirectory(currentDirectory);
+        string archive = Path.Combine(currentDirectory, "release.final.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("empty/");
+            using var writer = new StreamWriter(zip.CreateEntry("file.txt").Open());
+            writer.Write("named folder contents");
+        }
+
+        string destination = ArchivePathService.GetNamedExtractionDestination(archive, currentDirectory);
+        await ZipArchiveService.ExtractAsync(archive, destination, null, CancellationToken.None);
+
+        Assert.True(Directory.Exists(Path.Combine(currentDirectory, "release.final")));
+        Assert.True(Directory.Exists(Path.Combine(destination, "empty")));
+        Assert.Equal("named folder contents", File.ReadAllText(Path.Combine(destination, "file.txt")));
+    }
+
+    [Fact]
     public void SnapshotDetectsFileMetadataChangesWithoutDirectoryChanges()
     {
         string file = Path.Combine(_root, "file.txt");

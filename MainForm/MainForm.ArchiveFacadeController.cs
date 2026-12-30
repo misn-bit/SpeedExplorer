@@ -15,6 +15,8 @@ public partial class MainForm
 
     private void ExtractZipToFolder() => _archiveController.ExtractZipToFolder();
 
+    private void ExtractZipToNamedFolder() => _archiveController.ExtractZipToNamedFolder();
+
     private void CreateZipFromSelection() => _archiveController.CreateZipFromSelection();
 
     private string GetWinRarPath() => _archiveController.GetWinRarPath();
@@ -29,6 +31,8 @@ public partial class MainForm
     private void ExecuteWinRarAddPrompt(string[] paths) => _archiveController.ExecuteWinRarAddPrompt(paths);
 
     private void ExecuteWinRarExtractHere() => _archiveController.ExecuteWinRarExtractHere();
+
+    private void ExecuteWinRarExtractToNamedFolder() => _archiveController.ExecuteWinRarExtractToNamedFolder();
 
     private void ExecuteWinRarExtractTo() => _archiveController.ExecuteWinRarExtractTo();
 }

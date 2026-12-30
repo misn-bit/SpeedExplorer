@@ -99,6 +99,7 @@ internal static class ZipArchiveService
         string zipPath, string destination, IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken)
     {
         string root = Path.GetFullPath(destination);
+        Directory.CreateDirectory(root);
         using var zip = ZipFile.OpenRead(zipPath);
         for (int i = 0; i < zip.Entries.Count; i++)
         {
