@@ -721,7 +721,7 @@ static class Program
             ShowNext(new MainForm());
         }
 
-        public void ShowNext(Form form)
+        public void ShowNext(Form form, bool skipCascade = false)
         {
             // Find reference window for cascading offset
             // We use LastOrDefault to get the most recently active window.
@@ -729,7 +729,7 @@ static class Program
             // its own bounds as the cascade reference (it would shift +40px).
             var referenceForm = Application.OpenForms.Cast<Form>().LastOrDefault(f => f != form && f.Visible && f.WindowState == FormWindowState.Normal);
             
-            if (referenceForm != null)
+            if (referenceForm != null && !skipCascade)
             {
                 form.StartPosition = FormStartPosition.Manual;
                 form.Location = new System.Drawing.Point(referenceForm.Location.X + 40, referenceForm.Location.Y + 40);

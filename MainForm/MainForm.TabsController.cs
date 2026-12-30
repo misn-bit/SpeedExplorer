@@ -27,6 +27,24 @@ public partial class MainForm
         private string _tabDragId = "";
         private Point _tabDragStart;
 
+        // Custom tab drag state: ghost image, insertion caret, and the
+        // drag-out-to-new-window / screen-edge-snap detection
+        // (see MainForm.TabsStrip.cs).
+        private System.Windows.Forms.Timer? _tabDragTimer;
+        private TabDragImageForm? _tabDragImage;
+        private Panel? _tabDragCaret;
+        private SnapPreviewForm? _tabDragPreview;
+        private TabState? _tabDragSource;
+        private Panel? _tabDragSourcePanel;
+        private Color _tabDragSourceBackColor;
+        private Point _tabDragGrabOffset;
+        private bool _tabDragStarted;
+        private Point _tabDragLastCursor = Point.Empty;
+        private int _tabDragInsertSlot = -1;
+        private bool _tabDragDetach;
+        private Rectangle? _tabDragSnapBounds;
+        private bool _tabDragSnapMaximize;
+
         private Button? _addTabButton;
         private Button? _tabOverflowButton;
         private readonly LatestRequest _tabLoadRequests = new();
@@ -51,9 +69,6 @@ public partial class MainForm
             _windowButtonsPanel = windowButtonsPanel;
 
             EnableDoubleBuffering(_tabStrip);
-            _tabStrip.AllowDrop = true;
-            _tabStrip.DragOver += TabStrip_DragOver;
-            _tabStrip.DragDrop += TabStrip_DragDrop;
             _tabStrip.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _owner.TitleBarMouseDown(e.Location); };
             _tabStrip.MouseUp += (s, e) => _owner.TitleBarMouseUp();
             _tabStrip.MouseMove += (s, e) => _owner.TitleBarMouseMove(_tabStrip, e);
