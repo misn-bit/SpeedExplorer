@@ -200,11 +200,6 @@ public partial class MainForm
         StartPostBindProbe(navTraceId, scope);
         LogGcDelta(navTraceId, scope, gcStart);
 
-        if (!IsSearchMode &&
-            !IsShellPath(path) &&
-            !string.Equals(scope, "NAVCACHE_SEARCH", StringComparison.Ordinal))
-            _tabsController.SyncPathSnapshot(path, State.Items, State.AllItems);
-
         _statusLabel.Text = string.Format(Localization.T("status_loaded"), totalSw.ElapsedMilliseconds, State.Items.Count);
         try
         {

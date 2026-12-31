@@ -486,8 +486,10 @@ public class FileSystemService
         }, ct);
     }
 
-    public static void SortItems(List<FileItem> items, SortColumn column, SortDirection direction, bool taggedOnTop = false)
+    public static void SortItems(List<FileItem> items, SortColumn column, SortDirection direction, bool taggedOnTop = false, CancellationToken ct = default)
     {
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
         if (items == null || items.Count <= 1)
             return;
 
@@ -496,6 +498,8 @@ public class FileSystemService
         var files = new List<FileItem>(items.Count);
         foreach (var item in items)
         {
+            if (ct.CanBeCanceled)
+                ct.ThrowIfCancellationRequested();
             if (item.IsDirectory)
                 dirs.Add(item);
             else
@@ -503,7 +507,7 @@ public class FileSystemService
         }
 
         // Sort directories (always standard sort)
-        SortList(dirs, column, direction);
+        SortList(dirs, column, direction, ct);
 
         if (taggedOnTop)
         {
@@ -512,6 +516,8 @@ public class FileSystemService
             var untaggedFiles = new List<FileItem>(files.Count);
             foreach (var file in files)
             {
+                if (ct.CanBeCanceled)
+                    ct.ThrowIfCancellationRequested();
                 if (!file.IsShellItem && TagManager.Instance.HasTags(file.FullPath))
                     taggedFiles.Add(file);
                 else
@@ -519,8 +525,8 @@ public class FileSystemService
             }
 
             // Sort each group independently using the selected column
-            SortList(taggedFiles, column, direction);
-            SortList(untaggedFiles, column, direction);
+            SortList(taggedFiles, column, direction, ct);
+            SortList(untaggedFiles, column, direction, ct);
 
             // Recombine: Tagged First, then Untagged
             files.Clear();
@@ -530,12 +536,16 @@ public class FileSystemService
         else
         {
             // Standard sort for all files
-            SortList(files, column, direction);
+            SortList(files, column, direction, ct);
         }
 
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
         items.Clear();
         items.AddRange(dirs);
         items.AddRange(files);
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
     }
 
     public static int CompareItems(FileItem a, FileItem b, SortColumn column, SortDirection direction)
@@ -544,23 +554,36 @@ public class FileSystemService
         return direction == SortDirection.Descending ? -result : result;
     }
 
-    private static void SortList(List<FileItem> items, SortColumn column, SortDirection direction)
+    private static void SortList(List<FileItem> items, SortColumn column, SortDirection direction, CancellationToken ct)
     {
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
         Dictionary<FileItem, string>? tagSortKeys = null;
         if (column == SortColumn.Tags && items.Count > 0)
         {
             tagSortKeys = new Dictionary<FileItem, string>(items.Count);
             foreach (var item in items)
             {
+                if (ct.CanBeCanceled)
+                    ct.ThrowIfCancellationRequested();
                 string key = item.IsShellItem ? "" : TagManager.Instance.GetPrimaryTagForSort(item.FullPath);
                 tagSortKeys[item] = key;
             }
         }
 
-        items.Sort((a, b) => CompareItemsCore(a, b, column, tagSortKeys));
+        items.Sort((a, b) =>
+        {
+            if (ct.CanBeCanceled)
+                ct.ThrowIfCancellationRequested();
+            return CompareItemsCore(a, b, column, tagSortKeys);
+        });
 
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
         if (direction == SortDirection.Descending)
             items.Reverse();
+        if (ct.CanBeCanceled)
+            ct.ThrowIfCancellationRequested();
     }
 
     private static int CompareItemsCore(

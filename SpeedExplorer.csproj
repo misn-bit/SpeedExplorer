@@ -16,8 +16,11 @@
 
   <ItemGroup>
     <Compile Remove="SpeedExplorer.Tests\**" />
+    <Compile Remove="SpeedExplorer.Benchmarks\**" />
     <EmbeddedResource Remove="SpeedExplorer.Tests\**" />
+    <EmbeddedResource Remove="SpeedExplorer.Benchmarks\**" />
     <None Remove="SpeedExplorer.Tests\**" />
+    <None Remove="SpeedExplorer.Benchmarks\**" />
   </ItemGroup>
 
   <ItemGroup>

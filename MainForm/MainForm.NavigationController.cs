@@ -229,6 +229,7 @@ public partial class MainForm
                 throw new OperationCanceledException(ct);
             }
         }
+        ct.ThrowIfCancellationRequested();
         return await task;
     }
 
@@ -499,16 +500,11 @@ public partial class MainForm
                 _retryLoadTimer.Start();
             }
 
-            // Keep existing rows during a same-folder reload or tab load until the
-            // completed, sorted result is ready. Ordinary new-folder navigation can
-            // stream its first batch; other uncached destinations clear before loading.
+            // Keep existing rows until the completed, sorted result is ready.
+            // Sorted-first navigation never paints a partial, unsorted destination.
             bool isSameDirectoryReload = string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase);
-            bool keepCurrentItemsUntilFinalBind = (isSameDirectoryReload || isTabNavigation) &&
-                path != ThisPcPath && !isShellPath;
-            bool streamIntoDetailsView = !keepCurrentItemsUntilFinalBind &&
-                path != ThisPcPath && !isShellPath && !isTabNavigation &&
-                !_tileViewController.IsTileView && _listView.VirtualMode;
-            if (!streamIntoDetailsView && !keepCurrentItemsUntilFinalBind)
+            bool keepCurrentItemsUntilFinalBind = path != ThisPcPath && !isShellPath;
+            if (!keepCurrentItemsUntilFinalBind)
             {
                 State.Items = new List<FileItem>();
                 State.AllItems = new List<FileItem>();
@@ -565,73 +561,62 @@ public partial class MainForm
             // the first batch for the destination is ready.
             EndNavigationFreezeVisual();
             NavigationDebugLogger.Log($"NAV#{navTraceId} CHROME_COMMIT ms={totalSw.ElapsedMilliseconds}");
-            if (!streamIntoDetailsView)
+            try
             {
-                try
-                {
-                    await ApplyEffectiveIconSizeAfterNextPaintIfNeededAsync(path, navigationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
+                await ApplyEffectiveIconSizeAfterNextPaintIfNeededAsync(path, navigationToken);
             }
-            if (streamIntoDetailsView)
-                StartNavigationBatchPublishing(navTraceId, path);
+            catch (OperationCanceledException)
+            {
+                return;
+            }
 
             try
             {
                 var swEnum = Stopwatch.StartNew();
                 // Wrap in AwaitWithCancellation so we can force-cancel even if GetFilesAsync hangs on I/O
-                Task<List<FileItem>> enumerationTask = streamIntoDetailsView
-                    ? FileSystemService.GetFilesAsync(path, navigationToken, batch => QueueNavigationBatch(navTraceId, batch))
-                    : FileSystemService.GetFilesAsync(path, navigationToken);
-                State.AllItems = await AwaitWithCancellation(
+                Task<List<FileItem>> enumerationTask = FileSystemService.GetFilesAsync(path, navigationToken);
+                List<FileItem> previousItems = State.Items;
+                List<FileItem> previousAllItems = State.AllItems;
+                List<FileItem> enumeratedItems = await AwaitWithCancellation(
                     enumerationTask,
                     navigationToken);
                 swEnum.Stop();
-                NavigationDebugLogger.Log($"NAV#{navTraceId} ENUM ms={swEnum.ElapsedMilliseconds} count={State.AllItems.Count}");
-                if (!string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    var registration = Task.Run(() => TryRegisterFolderInWindowsRecent(path));
-                    // RefreshRecentFoldersAsync scans the Recent folder on a worker
-                    // thread and marshals only the node swap back to the UI thread.
-                    _ = registration.ContinueWith(_ => _sidebarController.RefreshRecentFoldersAsync());
-                    ObserveTask(registration, $"NAV#{navTraceId} recent registration");
-                }
-                QueueGenericIconsWarmup(State.AllItems);
+                NavigationDebugLogger.Log($"NAV#{navTraceId} ENUM ms={swEnum.ElapsedMilliseconds} count={enumeratedItems.Count}");
+                // Capture the enumeration and sort settings before starting the
+                // worker. Sort a private copy so a canceled request can never
+                // mutate a list that a newly restored tab may already be using.
+                List<FileItem> allItems = enumeratedItems;
+                var sortColumn = State.SortColumn;
+                var sortDirection = State.SortDirection;
+                bool taggedOnTop = State.TaggedFilesOnTop;
 
-                // Sort and clone off the UI thread to avoid long freezes on huge folders
+                // Sort and clone off the UI thread to avoid long freezes on huge folders.
                 var swSort = Stopwatch.StartNew();
-                var sortedItems = await Task.Factory.StartNew(() =>
+                var sortTask = Task.Factory.StartNew(() =>
                 {
-                    FileSystemService.SortItems(State.AllItems, State.SortColumn, State.SortDirection, State.TaggedFilesOnTop);
-                    return new List<FileItem>(State.AllItems);
+                    navigationToken.ThrowIfCancellationRequested();
+                    var sorted = new List<FileItem>(allItems);
+                    FileSystemService.SortItems(sorted, sortColumn, sortDirection, taggedOnTop, navigationToken);
+                    navigationToken.ThrowIfCancellationRequested();
+                    return sorted;
                 }, navigationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var sortedItems = await AwaitWithCancellation(sortTask, navigationToken);
                 swSort.Stop();
                 NavigationDebugLogger.Log($"NAV#{navTraceId} SORT ms={swSort.ElapsedMilliseconds} count={sortedItems.Count} sort={State.SortColumn}/{State.SortDirection}");
 
-                // A fast enumeration can finish before the 16 ms batch timer publishes
-                // its first batch. In that case the batch publisher never gets to apply
-                // the destination's icon size, so ensure it is correct before final bind.
-                if (streamIntoDetailsView)
-                {
-                    try
-                    {
-                        await ApplyEffectiveIconSizeAfterNextPaintIfNeededAsync(path, navigationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
-                    NavigationDebugLogger.Log($"NAV#{navTraceId} ICON_SIZE final-bind list={_smallIcons.ImageSize.Width} target={GetEffectiveIconSize(path)}");
-                }
+                navigationToken.ThrowIfCancellationRequested();
+                bool navigationStateUnchanged = ReferenceEquals(State.AllItems, previousAllItems)
+                    && ReferenceEquals(State.Items, previousItems);
+                if (!navigationStateUnchanged ||
+                    !string.Equals(path, State.CurrentPath, StringComparison.OrdinalIgnoreCase) ||
+                    navigationTabId != _tabsController.ActiveTabId)
+                    return;
 
                 List<string>? finalSelectionPaths = pathsToSelect;
                 string? finalTopPath = null;
                 // Only a same-folder reload may carry the old viewport forward.
                 // Tab loads have their own saved position (or start at the top).
-                if (keepCurrentItemsUntilFinalBind && !isTabNavigation)
+                if (keepCurrentItemsUntilFinalBind && !isTabNavigation && isSameDirectoryReload)
                 {
                     var position = CaptureStreamingListPosition();
                     finalSelectionPaths ??= position.SelectedPaths;
@@ -644,11 +629,15 @@ public partial class MainForm
                 }
 
                 StopNavigationBatchPublishing(navTraceId);
+                State.AllItems = allItems;
                 State.Items = sortedItems;
 
                 // Bind items to list view and restore selection
                 BindItemsToListView(navTraceId, "NAV", path, finalSelectionPaths, totalSw, gcStart, finalTopPath,
                     backgroundRefresh: backgroundRefresh);
+                SchedulePostNavigationWork(navTraceId, path, State.Items, State.AllItems,
+                    registerRecent: !string.Equals(path, previousPath, StringComparison.OrdinalIgnoreCase),
+                    syncTabSnapshot: true);
             }
             catch (OperationCanceledException)
             {
@@ -660,9 +649,7 @@ public partial class MainForm
 
                 // If cancelled but list is still empty, trigger a retry (common in background wake scenarios)
                 // But ONLY if we don't have a pending navigation waiting (which caused the cancel)
-                if ((State.Items.Count == 0 ||
-                     (streamIntoDetailsView && !_navigationFirstBatchPublished) ||
-                     keepCurrentItemsUntilFinalBind) &&
+                if ((State.Items.Count == 0 || keepCurrentItemsUntilFinalBind) &&
                     !string.IsNullOrEmpty(State.CurrentPath) && State.CurrentPath != ThisPcPath && _nav.PendingPath == null)
                 {
                     _retryLoadPath = State.CurrentPath;
@@ -682,9 +669,7 @@ public partial class MainForm
                 _statusLabel.Text = string.Format(Localization.T("status_error"), ex.Message);
                 // If load failed and list is empty, trigger a retry
                 // But ONLY if we don't have a pending navigation
-                if ((State.Items.Count == 0 ||
-                     (streamIntoDetailsView && !_navigationFirstBatchPublished) ||
-                     keepCurrentItemsUntilFinalBind) &&
+                if ((State.Items.Count == 0 || keepCurrentItemsUntilFinalBind) &&
                     !string.IsNullOrEmpty(State.CurrentPath) && State.CurrentPath != ThisPcPath && _nav.PendingPath == null)
                 {
                     _retryLoadPath = State.CurrentPath;
@@ -791,19 +776,34 @@ public partial class MainForm
             State.AllItems = await AwaitWithCancellation(GetShellItemsAsync(shellPath, _loadCts.Token), _loadCts.Token);
             swEnum.Stop();
             NavigationDebugLogger.Log($"SHELL#{navTraceId} ENUM ms={swEnum.ElapsedMilliseconds} count={State.AllItems.Count}");
-            QueueGenericIconsWarmup(State.AllItems);
+            var loadToken = _loadCts.Token;
+            List<FileItem> allItems = State.AllItems;
+            var sortColumn = State.SortColumn;
+            var sortDirection = State.SortDirection;
+            bool taggedOnTop = State.TaggedFilesOnTop;
 
             var swSort = Stopwatch.StartNew();
-            State.Items = await Task.Run(() =>
+            var sortTask = Task.Factory.StartNew(() =>
             {
-                FileSystemService.SortItems(State.AllItems, State.SortColumn, State.SortDirection, State.TaggedFilesOnTop);
-                return new List<FileItem>(State.AllItems);
-            }, _loadCts.Token);
+                loadToken.ThrowIfCancellationRequested();
+                var sorted = new List<FileItem>(allItems);
+                FileSystemService.SortItems(sorted, sortColumn, sortDirection, taggedOnTop, loadToken);
+                loadToken.ThrowIfCancellationRequested();
+                return sorted;
+            }, loadToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var sortedItems = await AwaitWithCancellation(sortTask, loadToken);
             swSort.Stop();
-            NavigationDebugLogger.Log($"SHELL#{navTraceId} SORT ms={swSort.ElapsedMilliseconds} count={State.Items.Count} sort={State.SortColumn}/{State.SortDirection}");
+            loadToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(State.AllItems, allItems) ||
+                !string.Equals(shellPath, State.CurrentPath, StringComparison.OrdinalIgnoreCase))
+                return;
+            State.Items = sortedItems;
+            NavigationDebugLogger.Log($"SHELL#{navTraceId} SORT ms={swSort.ElapsedMilliseconds} count={sortedItems.Count} sort={State.SortColumn}/{State.SortDirection}");
 
             // Bind items to list view (no selection to restore for shell paths)
             BindItemsToListView(navTraceId, "SHELL", shellPath, null, totalSw, gcStart);
+            SchedulePostNavigationWork(navTraceId, shellPath, State.Items, State.AllItems,
+                registerRecent: false, syncTabSnapshot: false);
         }
         catch (OperationCanceledException)
         {
@@ -916,6 +916,66 @@ public partial class MainForm
         }
     }
 
+    private bool IsPostNavigationContext(string tabId, string path, List<FileItem> items, List<FileItem> allItems)
+        => !IsDisposed && !Disposing && !_nav.IsNavigating &&
+           _tabsController.ActiveTabId == tabId &&
+           string.Equals(State.CurrentPath, path, StringComparison.OrdinalIgnoreCase) &&
+           ReferenceEquals(State.Items, items) &&
+           ReferenceEquals(State.AllItems, allItems);
+
+    private void SchedulePostNavigationWork(
+        long navTraceId,
+        string path,
+        List<FileItem> items,
+        List<FileItem> allItems,
+        bool registerRecent,
+        bool syncTabSnapshot)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated)
+            return;
+
+        string tabId = _tabsController.ActiveTabId;
+        try
+        {
+            // Navigation has already bound the sorted rows. Yield to the UI
+            // message loop; the callback paints them before doing maintenance.
+            BeginInvoke((Action)(() =>
+            {
+                if (!IsPostNavigationContext(tabId, path, items, allItems))
+                    return;
+
+                try
+                {
+                    if (_listView != null && !_listView.IsDisposed)
+                    {
+                        _listView.Invalidate();
+                        _listView.Update();
+                    }
+
+                    if (!IsPostNavigationContext(tabId, path, items, allItems))
+                        return;
+
+                    if (registerRecent)
+                        RegisterRecentFolderAfterNavigation(path, navTraceId);
+                    QueueGenericIconsWarmup(items);
+                    if (syncTabSnapshot)
+                        _tabsController.SyncPathSnapshot(path, items, allItems);
+                }
+                catch (Exception ex) { Debug.WriteLine($"Post-navigation work failed: {ex.Message}"); }
+            }));
+        }
+        catch (Exception ex) { Debug.WriteLine($"Post-navigation scheduling failed: {ex.Message}"); }
+    }
+
+    private void RegisterRecentFolderAfterNavigation(string path, long navTraceId)
+    {
+        var registration = Task.Run(() => TryRegisterFolderInWindowsRecent(path));
+        // Keep the existing worker-thread Recent-folder scan and UI node swap,
+        // but start both only after the destination has been displayed.
+        _ = registration.ContinueWith(_ => _sidebarController.RefreshRecentFoldersAsync());
+        ObserveTask(registration, $"NAV#{navTraceId} recent registration (post-display)");
+    }
+
     private void QueueGenericIconsWarmup(List<FileItem> source)
     {
         // Tiles queue generic icons only as their items enter the viewport.
@@ -953,13 +1013,13 @@ public partial class MainForm
         }
 
         if (hasDir)
-            _iconLoadService.EnsureGenericIcon($"{prefix}folder", ".folder", true, s.UseSystemIcons);
+            _iconLoadService.EnsureGenericIcon($"{prefix}folder", ".folder", true, s.UseSystemIcons, lowPriority: true);
 
         foreach (var ext in exts)
-            _iconLoadService.EnsureGenericIcon($"{prefix}{ext}", ext, false, s.UseSystemIcons);
+            _iconLoadService.EnsureGenericIcon($"{prefix}{ext}", ext, false, s.UseSystemIcons, lowPriority: true);
 
         if (s.ShowThumbnails)
-            _iconLoadService.EnsureGenericIcon($"{prefix}image", ".jpg", false, s.UseSystemIcons);
+            _iconLoadService.EnsureGenericIcon($"{prefix}image", ".jpg", false, s.UseSystemIcons, lowPriority: true);
     }
 
 

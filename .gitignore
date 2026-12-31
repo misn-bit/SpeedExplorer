@@ -15,6 +15,7 @@ AGENTS.md
 publish_output/
 old_versions/
 .tmp/
+SpeedExplorer.Benchmarks/
 
 # Runtime/local data
 folder_settings.json

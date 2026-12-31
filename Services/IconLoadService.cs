@@ -211,12 +211,12 @@ internal sealed class IconLoadService : IDisposable
             RemovePendingRequest(req);
     }
 
-    public void EnsureGenericIcon(string key, string extension, bool isDirectory, bool colored)
+    public void EnsureGenericIcon(string key, string extension, bool isDirectory, bool colored, bool lowPriority = false)
     {
         if (_smallIcons.Images.ContainsKey(key))
             return;
         string lookupPath = isDirectory ? "C:\\DummyFolder" : extension;
-        QueueIconLoad(key, isDirectory, colored, lowPriority: false, lookupPath: lookupPath);
+        QueueIconLoad(key, isDirectory, colored, lowPriority: lowPriority, lookupPath: lookupPath);
     }
 
     public void QueueIconLoad(string keyOrPath, bool isDirectory, bool colored, bool lowPriority = false, string? lookupPath = null, bool prioritize = false, bool forceReload = false)
