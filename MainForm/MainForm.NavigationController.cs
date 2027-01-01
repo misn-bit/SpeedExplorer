@@ -271,21 +271,6 @@ public partial class MainForm
         bool leavingThisPc = State.CurrentPath == ThisPcPath && path != ThisPcPath;
         NavigationDebugLogger.Log($"NAV#{navTraceId} FLAGS shell={isShellPath} leavingThisPc={leavingThisPc}");
 
-        if (!isShellPath && path != ThisPcPath && !Directory.Exists(path))
-        {
-            NavigationDebugLogger.Log($"NAV#{navTraceId} PATH missing; fallback to ThisPC");
-            if (this.InvokeRequired)
-            {
-                this.Invoke(new Action(() => ObserveTask(NavigateTo(ThisPcPath, pathsToSelect, backgroundRefresh: backgroundRefresh), $"NAV#{navTraceId} fallback-dispatch")));
-            }
-            else
-            {
-                _statusLabel.Text = Localization.T("status_path_unavailable");
-                ObserveTask(NavigateTo(ThisPcPath, pathsToSelect, backgroundRefresh: backgroundRefresh), $"NAV#{navTraceId} fallback");
-            }
-            return;
-        }
-
         // Ensure we are on the UI thread for list modifications
         if (this.InvokeRequired)
         {
@@ -658,6 +643,12 @@ public partial class MainForm
                     _retryLoadTimer.Start();
                 }
             }
+            catch (DirectoryNotFoundException)
+            {
+                NavigationDebugLogger.Log($"NAV#{navTraceId} PATH missing; fallback to ThisPC");
+                _statusLabel.Text = Localization.T("status_path_unavailable");
+                ObserveTask(NavigateTo(ThisPcPath, pathsToSelect, backgroundRefresh: backgroundRefresh), $"NAV#{navTraceId} fallback");
+            }
             catch (Exception ex)
             {
                 NavigationDebugLogger.Log($"NAV#{navTraceId} ERROR totalMs={totalSw.ElapsedMilliseconds} message=\"{TraceText(ex.Message)}\"");
@@ -896,7 +887,7 @@ public partial class MainForm
             return;
         }
 
-        if (string.IsNullOrEmpty(State.CurrentPath) || (State.CurrentPath != ThisPcPath && !Directory.Exists(State.CurrentPath)))
+        if (string.IsNullOrEmpty(State.CurrentPath))
         {
             await NavigateTo(ThisPcPath, selectPaths, backgroundRefresh: backgroundRefresh);
             return;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace SpeedExplorer;
@@ -41,6 +42,8 @@ public partial class MainForm
         private BrowserState State => _owner.State;
         private readonly System.Windows.Forms.Timer _watcherTimer;
         private FileSystemWatcher? _watcher;
+        private int _watcherUpdateVersion;
+        private bool _disposed;
         private readonly object _pendingLock = new();
         private readonly List<PendingChange> _pendingChanges = new();
 
@@ -59,40 +62,63 @@ public partial class MainForm
             };
         }
 
-        public void UpdateWatcher(string path)
+        public async void UpdateWatcher(string path)
         {
+            if (_disposed) return;
+            if (_owner.InvokeRequired)
+            {
+                try { _owner.BeginInvoke((Action)(() => UpdateWatcher(path))); }
+                catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+                return;
+            }
+
+            int updateVersion = ++_watcherUpdateVersion;
             try
             {
-                if (_watcher != null)
+                // Keep the old watcher active until its replacement is ready.
+                FileSystemWatcher? newWatcher = await Task.Run(() => CreateWatcher(path));
+                if (_disposed || updateVersion != _watcherUpdateVersion)
                 {
-                    _watcher.EnableRaisingEvents = false;
-                    _watcher.Dispose();
-                    _watcher = null;
+                    newWatcher?.Dispose();
+                    return;
                 }
 
-                if (!Directory.Exists(path)) return;
-
-                _watcher = new FileSystemWatcher(path)
+                var oldWatcher = _watcher;
+                _watcher = newWatcher;
+                if (oldWatcher != null)
                 {
-                    NotifyFilter = NotifyFilters.FileName |
-                                   NotifyFilters.DirectoryName |
-                                   NotifyFilters.LastWrite |
-                                   NotifyFilters.Size
-                };
-                _watcher.InternalBufferSize = 64 * 1024;
-
-                _watcher.Created += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Created, e.FullPath));
-                _watcher.Deleted += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Deleted, e.FullPath));
-                _watcher.Changed += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Changed, e.FullPath));
-                _watcher.Renamed += (s, e) =>
-                {
-                    TagManager.Instance.HandleRename(e.OldFullPath, e.FullPath);
-                    EnqueueChange(new PendingChange(ChangeKind.Renamed, e.FullPath, e.OldFullPath));
-                };
-                _watcher.Error += (s, e) => RequestWatcherRefresh();
-                _watcher.EnableRaisingEvents = true;
+                    oldWatcher.EnableRaisingEvents = false;
+                    oldWatcher.Dispose();
+                }
+                if (_watcher != null)
+                    _watcher.EnableRaisingEvents = true;
             }
             catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
+        }
+
+        private FileSystemWatcher? CreateWatcher(string path)
+        {
+            if (!Directory.Exists(path)) return null;
+
+            var watcher = new FileSystemWatcher(path)
+            {
+                NotifyFilter = NotifyFilters.FileName |
+                               NotifyFilters.DirectoryName |
+                               NotifyFilters.LastWrite |
+                               NotifyFilters.Size,
+                InternalBufferSize = 64 * 1024
+            };
+
+            watcher.Created += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Created, e.FullPath));
+            watcher.Deleted += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Deleted, e.FullPath));
+            watcher.Changed += (s, e) => EnqueueChange(new PendingChange(ChangeKind.Changed, e.FullPath));
+            watcher.Renamed += (s, e) =>
+            {
+                TagManager.Instance.HandleRename(e.OldFullPath, e.FullPath);
+                EnqueueChange(new PendingChange(ChangeKind.Renamed, e.FullPath, e.OldFullPath));
+            };
+            watcher.Error += (s, e) => RequestWatcherRefresh();
+            return watcher;
         }
 
         public void RequestWatcherRefresh()
@@ -396,6 +422,8 @@ public partial class MainForm
 
         public void Dispose()
         {
+            _disposed = true;
+            _watcherUpdateVersion++;
             try
             {
                 _watcherTimer.Stop();

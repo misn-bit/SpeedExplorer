@@ -21,6 +21,7 @@ public partial class MainForm
         private readonly Dictionary<string, string> _sidebarImageKeys = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Bitmap> _sidebarIconBitmaps = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _sidebarImageKeysInUse = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _sidebarFilePaths = new(StringComparer.OrdinalIgnoreCase);
         private int _sidebarImageSize;
         private bool _sidebarImageColored;
         private int _appliedSidebarFontSize;
@@ -108,8 +109,9 @@ public partial class MainForm
                         _owner.ObserveTask(_owner.NavigateTo(path), "Sidebar.AfterPinNavigate");
                         _owner._listView.Focus();
                     }
-                    else if (path == ThisPcPath || Directory.Exists(path))
+                    else if (path == ThisPcPath || !IsSidebarFile(path))
                     {
+                        // Navigate immediately; GetFilesAsync validates the path on a worker thread.
                         _owner.ObserveTask(_owner.NavigateTo(path), "Sidebar.MiddleClickNavigate");
                         _owner._listView.Focus();
                     }
@@ -120,7 +122,7 @@ public partial class MainForm
             {
                 if (e.Button == MouseButtons.Left && e.Node?.Tag is string path && !IsSeparatorTag(path))
                 {
-                    if (File.Exists(path))
+                    if (IsSidebarFile(path))
                     {
                         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
                         _owner._listView.Focus();
@@ -128,14 +130,21 @@ public partial class MainForm
                 }
             };
 
-            tree.MouseDown += (s, e) =>
+            tree.MouseDown += async (s, e) =>
             {
                 if (e.Button == MouseButtons.Middle)
                 {
                     var hit = tree.HitTest(e.Location);
                     if (hit.Node != null && hit.Node.Tag is string path && !IsSeparatorTag(path))
                     {
-                        if (path == ThisPcPath || (Directory.Exists(path) && FileSystemService.IsAccessible(path)))
+                        if (IsSidebarFile(path))
+                        {
+                            _owner._statusLabel.Text = string.Format(Localization.T("status_access_denied"), path);
+                            return;
+                        }
+
+                        bool accessible = path == ThisPcPath || await Task.Run(() => FileSystemService.IsAccessible(path));
+                        if (accessible)
                         {
                             if (AppSettings.Current.MiddleClickOpensNewTab)
                                 _owner.OpenPathInNewTab(path, activate: false);
@@ -159,7 +168,7 @@ public partial class MainForm
 
                     if (tree.SelectedNode?.Tag is string path && !IsSeparatorTag(path))
                     {
-                        if (File.Exists(path))
+                        if (IsSidebarFile(path))
                             try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }); } catch (Exception __ex) { System.Diagnostics.Debug.WriteLine(__ex); }
                         else
                             _owner.ObserveTask(_owner.NavigateTo(path), "Sidebar.NodeNavigate");
@@ -382,6 +391,7 @@ public partial class MainForm
             var top = CaptureSidebarTop();
             ConfigureSidebarImageList(AppSettings.Current);
             _sidebarImageKeysInUse.Clear();
+            _sidebarFilePaths.Clear();
             _tree.BeginUpdate();
             _tree.Nodes.Clear();
 
@@ -537,6 +547,9 @@ public partial class MainForm
             return nodes;
         }
 
+        private bool IsSidebarFile(string path)
+            => _sidebarFilePaths.Contains(path);
+
         private List<TreeNode> CreatePinnedNodes()
         {
             var nodes = new List<TreeNode>();
@@ -545,9 +558,10 @@ public partial class MainForm
 
             foreach (var path in pinned)
             {
-                if (!Directory.Exists(path) && !File.Exists(path)) continue;
-
                 var isDir = Directory.Exists(path);
+                if (!isDir && !File.Exists(path)) continue;
+                if (!isDir) _sidebarFilePaths.Add(path);
+
                 var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
                 if (string.IsNullOrEmpty(name)) name = path;
 
