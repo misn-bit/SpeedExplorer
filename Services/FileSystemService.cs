@@ -1058,6 +1058,11 @@ public class FileSystemService
         return true;
     }
 
+    public static Task<bool> ShellRenameAsync(string sourcePath, string newName, IntPtr ownerHandle, bool recordOperation = true)
+    {
+        return RunShellOperationAsync(() => ShellRename(sourcePath, newName, ownerHandle, recordOperation), IntPtr.Zero);
+    }
+
     public static bool ShellDelete(string[] sourcePaths, IntPtr ownerHandle, bool recordOperation = true, bool permanent = false)
     {
         return ExecuteDeleteOperation(sourcePaths, ownerHandle, recordOperation, permanent).Succeeded;

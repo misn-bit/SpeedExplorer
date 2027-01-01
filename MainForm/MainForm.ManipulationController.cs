@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace SpeedExplorer;
@@ -186,15 +187,21 @@ public partial class MainForm
         return name;
     }
 
-    private void CreateNewFolder()
+    private async void CreateNewFolder()
     {
         if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
 
+        string currentPath = State.CurrentPath;
         try
         {
-            string name = GenerateUniqueName(State.CurrentPath, "New Folder", "");
-            string fullPath = Path.Combine(State.CurrentPath, name);
-            Directory.CreateDirectory(fullPath);
+            // Name checks and folder creation can stall on network drives.
+            string fullPath = await Task.Run(() =>
+            {
+                string name = GenerateUniqueName(currentPath, "New Folder", "");
+                string path = Path.Combine(currentPath, name);
+                Directory.CreateDirectory(path);
+                return path;
+            });
             StartRenameAfterCreation(fullPath);
         }
         catch (Exception ex)
@@ -203,15 +210,20 @@ public partial class MainForm
         }
     }
 
-    private void CreateNewTextFile()
+    private async void CreateNewTextFile()
     {
         if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
 
+        string currentPath = State.CurrentPath;
         try
         {
-            string name = GenerateUniqueName(State.CurrentPath, "New Text File", ".txt");
-            string fullPath = Path.Combine(State.CurrentPath, name);
-            File.WriteAllText(fullPath, "");
+            string fullPath = await Task.Run(() =>
+            {
+                string name = GenerateUniqueName(currentPath, "New Text File", ".txt");
+                string path = Path.Combine(currentPath, name);
+                File.WriteAllText(path, "");
+                return path;
+            });
             StartRenameAfterCreation(fullPath);
         }
         catch (Exception ex)

@@ -163,7 +163,7 @@ public partial class MainForm
             renameTextBox.Focus();
         }
 
-        public void EndRename(bool commit)
+        public async void EndRename(bool commit)
         {
             var renameTextBox = _host.RenameTextBox;
             if (renameTextBox == null || _renameCommitting)
@@ -202,9 +202,16 @@ public partial class MainForm
                     {
                         string oldPath = item.FullPath;
                         string newPath = Path.Combine(Path.GetDirectoryName(oldPath)!, newName);
-                        if (FileSystemService.ShellRename(oldPath, newName, _host.WindowHandle))
+                        try
                         {
-                            _ = _host.RefreshCurrentAsync(new List<string> { newPath });
+                            if (await FileSystemService.ShellRenameAsync(oldPath, newName, _host.WindowHandle))
+                            {
+                                await _host.RefreshCurrentAsync(new List<string> { newPath });
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show($"Rename failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     }
                 }
