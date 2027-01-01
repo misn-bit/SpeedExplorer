@@ -13,6 +13,7 @@ namespace SpeedExplorer.Design;
 internal sealed class TextField : Control, IRowControl, IThemed
 {
     private readonly TextBox _box = new() { BorderStyle = BorderStyle.None };
+    private readonly int _logicalBoxHeight;
     private bool _invalid;
 
     public event EventHandler? ValueChanged;
@@ -26,6 +27,7 @@ internal sealed class TextField : Control, IRowControl, IThemed
         TabStop = false;   // tab goes straight to the inner box
 
         Controls.Add(_box);
+        _logicalBoxHeight = _box.Height;
         _box.TextChanged += (_, _) => ValueChanged?.Invoke(this, EventArgs.Empty);
         _box.GotFocus += (_, _) => Invalidate();
         _box.LostFocus += (_, _) => Invalidate();
@@ -72,6 +74,14 @@ internal sealed class TextField : Control, IRowControl, IThemed
         Invalidate();
     }
 
+    private int ScaleLogical(int pixels)
+    {
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        return (int)Math.Round(pixels * (dpi / 96.0));
+    }
+
+    private void ApplyDpiMetrics() => _box.Height = Math.Max(1, ScaleLogical(_logicalBoxHeight));
+
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
@@ -86,9 +96,20 @@ internal sealed class TextField : Control, IRowControl, IThemed
         PerformLayout();
     }
 
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        ApplyDpiMetrics();
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        ApplyDpiMetrics();
+        PerformLayout();
         _box.AccessibleName = AccessibleName;
     }
 

@@ -149,6 +149,25 @@ internal sealed class FlatButton : Control, IRowControl
         Parent?.PerformLayout();
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        Size = GetRowSize(dpi / 96f);
+        PerformLayout();
+        Invalidate();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        Size = GetRowSize(dpi / 96f);
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+    }
+
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); _down = false; Invalidate(); }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }

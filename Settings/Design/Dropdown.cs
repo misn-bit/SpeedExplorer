@@ -355,6 +355,16 @@ internal sealed class Dropdown : Control, IRowControl
         if (_list is not null) _list.Font = Font;
     }
 
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        if (_list is not null) _list.Font = Font;
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+        if (_open) ResizeOpenPopup();
+    }
+
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
 
     protected override void Dispose(bool disposing)

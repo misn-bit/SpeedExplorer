@@ -232,6 +232,16 @@ internal sealed class NavList : Control
         base.OnFontChanged(e);
     }
 
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        _iconFont?.Dispose();
+        _iconFont = null;
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)

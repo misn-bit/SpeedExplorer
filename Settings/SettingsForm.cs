@@ -54,7 +54,8 @@ public class SettingsForm : Form
     }
 
     private readonly GeneralSettingsControl _generalSection = new();
-    private readonly AppearanceSettingsControl _appearanceSection = new();
+    private AppearanceSettingsControl? _appearanceSection;
+    private readonly SettingsPage _appearancePlaceholder = new(Localization.T("appearance_tab"));
     private readonly AppBehaviorSettingsControl _appBehaviorSection = new();
     private readonly ManualContextActionsSettingsControl _manualActionsSection = new();
     private readonly LlmSettingsSectionControl _llmSettingsSection = new();
@@ -83,6 +84,7 @@ public class SettingsForm : Form
     private bool _refreshMainWindow;
     private bool _refreshMainTheme;
     private bool _reloadHotkeys;
+    private bool _displayMetricsRefreshQueued;
 
     private readonly Dictionary<string, FlatButton> _hotkeyButtons = new();
     private readonly Dictionary<string, string> _hotkeyEdits = new();
@@ -157,7 +159,6 @@ public class SettingsForm : Form
         ApplyTheme();
 
         HookSettingChanges(_generalSection, PendingSettingsSections.General);
-        HookSettingChanges(_appearanceSection, PendingSettingsSections.Appearance);
         HookSettingChanges(_appBehaviorSection, PendingSettingsSections.AppBehavior);
         _manualActionsSection.SettingsChanged += (sender, e) =>
             QueueSettingsCommit(PendingSettingsSections.ManualActions);
@@ -189,23 +190,44 @@ public class SettingsForm : Form
             _savedSizeApplied = true;
             ApplySavedSettingsSize();
         }
-        SizeUpdateButtons();
+        UpdateChromePadding();
+        UpdateColumnWidths();
+        KeepCenteredInOwner();
     }
 
-    /// <summary>
-    /// FlatButton only sizes itself to its text through IRowControl (which SettingsGroup rows call).
-    /// The About update buttons live in a FlowLayoutPanel, so nothing sizes them and they stay at
-    /// DefaultSize (96x32), clipping the label. Apply the text-fit size here (and on DPI changes).
-    /// </summary>
-    private void SizeUpdateButtons()
+    private void RefreshDpiLayout()
     {
-        if (_updateCheckButton is null || _updateViewReleaseButton is null)
-            return;
-        int dpi = DeviceDpi;
-        if (dpi <= 0) dpi = 96;
-        float scale = dpi / 96f;
-        _updateCheckButton.Size = _updateCheckButton.GetRowSize(scale);
-        _updateViewReleaseButton.Size = _updateViewReleaseButton.GetRowSize(scale);
+        UpdateChromePadding();
+        UpdateColumnWidths();
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        if (_pageOrder.Length > 0)
+        {
+            Control activePage = _pageOrder[Math.Clamp(_nav.SelectedIndex, 0, _pageOrder.Length - 1)];
+            ResizeAllButtons(activePage, dpi / 96f);
+            LayoutTree(activePage);
+        }
+        _nav.PerformLayout();
+        _nav.Invalidate();
+        _pages.PerformLayout();
+        _pages.Invalidate();
+        KeepCenteredInOwner();
+    }
+
+    private static void ResizeAllButtons(Control root, float scale)
+    {
+        if (root is FlatButton button && !button.IsDisposed)
+            button.Size = button.GetRowSize(scale);
+
+        foreach (Control child in root.Controls)
+            ResizeAllButtons(child, scale);
+    }
+
+    private static void LayoutTree(Control root)
+    {
+        root.PerformLayout();
+        root.Invalidate();
+        foreach (Control child in root.Controls)
+            LayoutTree(child);
     }
 
     private void ApplySavedSettingsSize()
@@ -230,12 +252,39 @@ public class SettingsForm : Form
         AppSettings.Current.Save();
     }
 
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        QueueDisplayMetricsRefresh();
+    }
+
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
-        UpdateColumnWidths();
-        KeepCenteredInOwner();
-        SizeUpdateButtons();
+        QueueDisplayMetricsRefresh();
+    }
+
+    private void QueueDisplayMetricsRefresh()
+    {
+        if (!IsHandleCreated || IsDisposed || Disposing || _displayMetricsRefreshQueued)
+            return;
+
+        _displayMetricsRefreshQueued = true;
+        try
+        {
+            BeginInvoke((Action)(() =>
+            {
+                _displayMetricsRefreshQueued = false;
+                if (!IsHandleCreated || IsDisposed || Disposing)
+                    return;
+                RefreshDpiLayout();
+            }));
+        }
+        catch (Exception ex)
+        {
+            _displayMetricsRefreshQueued = false;
+            Debug.WriteLine($"Settings display refresh dispatch failed: {ex.Message}");
+        }
     }
 
     protected override void OnResize(EventArgs e)
@@ -407,6 +456,8 @@ public class SettingsForm : Form
         }
 
         base.WndProc(ref m);
+        if (m.Msg == 0x007E) // WM_DISPLAYCHANGE
+            QueueDisplayMetricsRefresh();
     }
 
     protected override void Dispose(bool disposing)
@@ -426,9 +477,9 @@ public class SettingsForm : Form
         {
             bool refreshMainWindow = section == PendingSettingsSections.Llm ||
                 (section == PendingSettingsSections.Appearance &&
-                 _appearanceSection.RequiresMainWindowRefresh(child));
+                 _appearanceSection!.RequiresMainWindowRefresh(child));
             bool refreshMainTheme = section == PendingSettingsSections.Appearance &&
-                _appearanceSection.RequiresMainThemeRefresh(child);
+                _appearanceSection!.RequiresMainThemeRefresh(child);
             switch (child)
             {
                 case ToggleSwitch toggle:
@@ -488,7 +539,7 @@ public class SettingsForm : Form
 
         _pageOrder = new Control[]
         {
-            _generalSection, _appearanceSection, _appBehaviorSection, _manualActionsSection,
+            _generalSection, _appearancePlaceholder, _appBehaviorSection, _manualActionsSection,
             _windowsIntegrationSection, _llmSettingsSection, _hotkeysSection, _aboutSection
         };
 
@@ -527,10 +578,34 @@ public class SettingsForm : Form
 
     private void ShowPage(int index)
     {
+        if (index == 1)
+            EnsureAppearancePage();
+
         foreach (Control p in _pageOrder)
             p.Visible = false;
-        if (index >= 0 && index < _pageOrder.Length)
-            _pageOrder[index].Visible = true;
+        if (index < 0 || index >= _pageOrder.Length)
+            return;
+
+        Control page = _pageOrder[index];
+        page.Visible = true;
+    }
+
+    private void EnsureAppearancePage()
+    {
+        if (_appearanceSection is not null)
+            return;
+
+        var section = new AppearanceSettingsControl();
+        _appearanceSection = section;
+        Control placeholder = _pageOrder[1];
+        int childIndex = _pages.Controls.GetChildIndex(placeholder);
+        _pages.Controls.Remove(placeholder);
+        _pages.Controls.Add(section);
+        _pages.Controls.SetChildIndex(section, childIndex);
+        _pageOrder[1] = section;
+        section.LoadFromSettings(AppSettings.Current);
+        HookSettingChanges(section, PendingSettingsSections.Appearance);
+        ApplyTheme();
     }
 
     // ---------------------------------------------------------------- theme
@@ -561,7 +636,11 @@ public class SettingsForm : Form
         _chromeRoot.Padding = new Padding(ScaleLogical(1));
     }
 
-    private int ScaleLogical(int pixels) => (int)Math.Round(pixels * (DeviceDpi / 96.0));
+    private int ScaleLogical(int pixels)
+    {
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        return (int)Math.Round(pixels * (dpi / 96.0));
+    }
 
     private static void ThemeWalk(Control c, Palette p)
     {
@@ -1046,7 +1125,8 @@ public class SettingsForm : Form
         AppSettings.ReloadCurrent();
         var s = AppSettings.Current;
         _generalSection.LoadFromSettings(s);
-        _appearanceSection.LoadFromSettings(s);
+        if (_appearanceSection is not null)
+            _appearanceSection.LoadFromSettings(s);
         _appBehaviorSection.LoadFromSettings(s);
         _manualActionsSection.LoadFromSettings(s);
         _llmSettingsSection.LoadFromSettings(s);
@@ -1184,7 +1264,7 @@ public class SettingsForm : Form
             bool trayIconChanged = generalChanged && s.ShowTrayIcon != _generalSection.ShowTrayIcon;
             if (generalChanged)
                 _generalSection.ApplyToSettings(s);
-            if (_pendingSections.HasFlag(PendingSettingsSections.Appearance))
+            if (_pendingSections.HasFlag(PendingSettingsSections.Appearance) && _appearanceSection is not null)
                 _appearanceSection.ApplyToSettings(s);
             if (_pendingSections.HasFlag(PendingSettingsSections.Llm))
                 _llmSettingsSection.ApplyToSettings(s);

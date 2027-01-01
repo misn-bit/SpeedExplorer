@@ -32,10 +32,18 @@ internal sealed class SettingsGroup : Control
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Margin = new Padding(0, 0, 0, 8);
+        Margin = new Padding(0, 0, 0, ScaleLogical(8));
     }
 
     private Font TitleFont => _titleFont ??= new Font("Segoe UI Semibold", Font.Size + 0.5f, GraphicsUnit.Point);
+
+    private int ScaleLogical(int pixels)
+    {
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        return (int)Math.Round(pixels * (dpi / 96.0));
+    }
+
+    private void ApplyDpiMetrics() => Margin = new Padding(0, 0, 0, ScaleLogical(8));
 
     /// <summary>stacked = true puts the control on its own line under the text, full width.</summary>
     public void AddRow(string title, string description, Control host, bool stacked = false)
@@ -213,6 +221,14 @@ internal sealed class SettingsGroup : Control
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDpiMetrics();
+        PerformLayout();
+        Invalidate();
+    }
+
     protected override void OnFontChanged(EventArgs e)
     {
         _titleFont?.Dispose();
@@ -225,8 +241,12 @@ internal sealed class SettingsGroup : Control
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
+        _titleFont?.Dispose();
+        _titleFont = null;
+        ApplyDpiMetrics();
         PerformLayout();
         Invalidate();
+        Parent?.PerformLayout();
     }
 
     protected override void Dispose(bool disposing)
@@ -241,6 +261,7 @@ internal class SettingsPage : FlowLayoutPanel
 {
     private const int WmThemeChanged = 0x031A;
     private readonly Font _headingFont = new("Segoe UI Semibold", Metrics.HeadingPoints, GraphicsUnit.Point);
+    private readonly Label _headingLabel;
     private readonly Panel _bottomSpacer = new()
     {
         Size = new Size(1, 20),
@@ -267,14 +288,29 @@ internal class SettingsPage : FlowLayoutPanel
         WrapContents = false;
         AutoScroll = true;
         Padding = new Padding(16, 12, 16, 0);
-        Controls.Add(new Label
+        _headingLabel = new Label
         {
             Text = title,
             AutoSize = true,
             Font = _headingFont,
             Margin = new Padding(0, 0, 0, 4),
-        });
+        };
+        Controls.Add(_headingLabel);
         Controls.Add(_bottomSpacer);
+        ApplyDpiMetrics();
+    }
+
+    private int ScaleLogical(int pixels)
+    {
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        return (int)Math.Round(pixels * (dpi / 96.0));
+    }
+
+    private void ApplyDpiMetrics()
+    {
+        Padding = new Padding(ScaleLogical(16), ScaleLogical(12), ScaleLogical(16), 0);
+        _headingLabel.Margin = new Padding(0, 0, 0, ScaleLogical(4));
+        _bottomSpacer.Size = new Size(1, ScaleLogical(20));
     }
 
     protected override void OnControlAdded(ControlEventArgs e)
@@ -292,6 +328,18 @@ internal class SettingsPage : FlowLayoutPanel
     {
         base.OnHandleCreated(e);
         ApplyScrollbarTheme();
+        ApplyDpiMetrics();
+        PerformLayout();
+        Invalidate();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        ApplyDpiMetrics();
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
     }
 
     public void ApplyScrollbarTheme()

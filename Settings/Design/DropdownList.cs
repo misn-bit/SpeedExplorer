@@ -245,6 +245,7 @@ internal sealed class DropdownList : Control
         base.OnDpiChangedAfterParent(e);
         LayoutSearchBox();
         Invalidate();
+        PopupSizeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     protected override void OnPaint(PaintEventArgs e)

@@ -122,6 +122,25 @@ internal sealed class ToggleSwitch : Control, IRowControl
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        Size = GetRowSize(dpi / 96f, 0);
+        PerformLayout();
+        Invalidate();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        Size = GetRowSize(dpi / 96f, 0);
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+    }
+
     protected override AccessibleObject CreateAccessibilityInstance() => new ToggleAccessible(this);
 
     protected override void Dispose(bool disposing)

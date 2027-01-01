@@ -245,6 +245,14 @@ internal sealed class SliderField : Control, IRowControl
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
 
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        PerformLayout();
+        Invalidate();
+        Parent?.PerformLayout();
+    }
+
     protected override AccessibleObject CreateAccessibilityInstance() => new SliderAccessible(this);
 
     private sealed class SliderAccessible(SliderField owner) : ControlAccessibleObject(owner)

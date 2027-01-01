@@ -45,6 +45,33 @@ internal sealed class ManualContextActionsSettingsControl : SettingsPage
 
     // ---------------------------------------------------------------- UI
 
+    private int ScaleLogical(int pixels)
+    {
+        int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        return (int)Math.Round(pixels * (dpi / 96.0));
+    }
+
+    private void ApplyDpiMetrics()
+    {
+        _list.Height = Math.Max(1, ScaleLogical(120));
+        _list.Parent?.PerformLayout();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDpiMetrics();
+        PerformLayout();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        ApplyDpiMetrics();
+        PerformLayout();
+        Invalidate();
+    }
+
     private void BuildIntro()
     {
         var intro = new SettingsGroup();
@@ -433,12 +460,15 @@ internal sealed class ManualContextActionsSettingsControl : SettingsPage
             TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
 
         private readonly string _text;
-        private readonly Font _font;
+        private readonly string _familyName;
+        private readonly float _points;
+        private readonly DpiTextFontCache _fontCache = new();
 
         public HelpText(string text, bool monospace = false)
         {
             _text = text ?? "";
-            _font = new Font(monospace ? "Consolas" : "Segoe UI", monospace ? 9.5f : 10f, GraphicsUnit.Point);
+            _familyName = monospace ? "Consolas" : "Segoe UI";
+            _points = monospace ? 9.5f : 10f;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Selectable, false);
@@ -447,10 +477,19 @@ internal sealed class ManualContextActionsSettingsControl : SettingsPage
             ApplyTheme(Theme.Current);
         }
 
+        private Font CurrentFont
+        {
+            get
+            {
+                int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+                return _fontCache.Get(_familyName, _points, dpi);
+            }
+        }
+
         public Size GetRowSize(float scale, int availableWidth)
         {
             int textWidth = Math.Max(1, availableWidth - (int)(4 * scale));
-            int h = TextRenderer.MeasureText(_text, _font, new Size(textWidth, int.MaxValue), Flags).Height;
+            int h = TextRenderer.MeasureText(_text, CurrentFont, new Size(textWidth, int.MaxValue), Flags).Height;
             return new Size(availableWidth, h + (int)(4 * scale));
         }
 
@@ -458,7 +497,7 @@ internal sealed class ManualContextActionsSettingsControl : SettingsPage
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            TextRenderer.DrawText(e.Graphics, _text, _font, ClientRectangle, Theme.Current.TextDim, Flags);
+            TextRenderer.DrawText(e.Graphics, _text, CurrentFont, ClientRectangle, Theme.Current.TextDim, Flags);
         }
 
         public void ApplyTheme(Palette palette)
@@ -468,9 +507,18 @@ internal sealed class ManualContextActionsSettingsControl : SettingsPage
             Invalidate();
         }
 
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            _fontCache.Invalidate();
+            PerformLayout();
+            Invalidate();
+            Parent?.PerformLayout();
+        }
+
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _font.Dispose();
+            if (disposing) _fontCache.Dispose();
             base.Dispose(disposing);
         }
     }

@@ -12,7 +12,7 @@ internal sealed class PreviewText : Control, IRowControl
         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak |
         TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
 
-    private Font? _font;
+    private readonly DpiTextFontCache _fontCache = new();
     private float _points = 12f;
     private string _familyName = "Segoe UI";
 
@@ -29,10 +29,8 @@ internal sealed class PreviewText : Control, IRowControl
     {
         get
         {
-            if (_font is not null) return _font;
-            try { _font = new Font(_familyName, _points, GraphicsUnit.Point); }
-            catch { _font = new Font(Font.FontFamily, _points, GraphicsUnit.Point); }
-            return _font;
+            int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+            return _fontCache.Get(_familyName, _points, dpi, Font.FontFamily.Name);
         }
     }
 
@@ -47,8 +45,7 @@ internal sealed class PreviewText : Control, IRowControl
         _familyName = familyName;
         _points = points;
         _sample = sample;
-        _font?.Dispose();
-        _font = null;
+        _fontCache.Invalidate();
         Parent?.PerformLayout();   // row height follows the text height
         Invalidate();
     }
@@ -73,15 +70,23 @@ internal sealed class PreviewText : Control, IRowControl
 
     protected override void OnFontChanged(EventArgs e)
     {
-        _font?.Dispose();
-        _font = null;
+        _fontCache.Invalidate();
         base.OnFontChanged(e);
+        Parent?.PerformLayout();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        _fontCache.Invalidate();
+        PerformLayout();
+        Invalidate();
         Parent?.PerformLayout();
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _font?.Dispose();
+        if (disposing) _fontCache.Dispose();
         base.Dispose(disposing);
     }
 }
