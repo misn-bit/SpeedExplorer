@@ -731,6 +731,22 @@ public class SettingsForm : Form
         version.AddRow(string.Format(Localization.T("about_version"), GetAppVersionString()), string.Empty, updateControls, stacked: true);
         _aboutSection.Controls.Add(version);
 
+        var github = new SettingsGroup();
+        var githubLink = new LinkLabel
+        {
+            Text = "https://github.com/misn-bit/SpeedExplorer",
+            AutoSize = true,
+            LinkColor = Color.DodgerBlue,
+            ActiveLinkColor = Color.DeepSkyBlue,
+            LinkBehavior = LinkBehavior.NeverUnderline,
+            Cursor = Cursors.Hand,
+            Margin = Padding.Empty
+        };
+        githubLink.LinkClicked += (_, _) => OpenGithubPage();
+        github.AddRow(Localization.T("github_page"), string.Empty, githubLink);
+        github.Margin = new Padding(0, 16, 0, 16);
+        _aboutSection.Controls.Add(github);
+
         _aboutSection.Controls.Add(PageLabel(Localization.T("about_title")));
 
         var devNote = new Label
@@ -768,22 +784,6 @@ public class SettingsForm : Form
         honorableMention.Margin = new Padding(0, 0, 0, 24);
         _aboutSection.Controls.Add(PageLabel(Localization.T("honorable_mention")));
         _aboutSection.Controls.Add(honorableMention);
-
-        var github = new SettingsGroup();
-        var githubLink = new LinkLabel
-        {
-            Text = "https://github.com/misn-bit/SpeedExplorer",
-            AutoSize = true,
-            LinkColor = Color.DodgerBlue,
-            ActiveLinkColor = Color.DeepSkyBlue,
-            LinkBehavior = LinkBehavior.NeverUnderline,
-            Cursor = Cursors.Hand,
-            Margin = Padding.Empty
-        };
-        githubLink.LinkClicked += (_, _) => OpenGithubPage();
-        github.AddRow(Localization.T("github_page"), string.Empty, githubLink);
-        github.Margin = new Padding(0, 0, 0, 16);
-        _aboutSection.Controls.Add(github);
 
         var misc = new SettingsGroup();
         misc.AddButton(Localization.T("directed_by"), string.Empty, Localization.T("view_license"), ButtonKind.Secondary, ViewLicense);
