@@ -19,6 +19,8 @@ public partial class MainForm
 
     private void CreateZipFromSelection() => _archiveController.CreateZipFromSelection();
 
+    private void CreateZipFromSelectionImmediately() => _archiveController.CreateZipFromSelectionImmediately();
+
     private string GetWinRarPath() => _archiveController.GetWinRarPath();
 
     private static bool IsArchiveFilePath(string? path)
@@ -29,6 +31,8 @@ public partial class MainForm
     }
 
     private void ExecuteWinRarAddDialog(string[] paths) => _archiveController.ExecuteWinRarAddDialog(paths);
+
+    private void ExecuteWinRarAddImmediately() => _archiveController.ExecuteWinRarAddImmediately();
 
     private void ExecuteWinRarExtractHere() => _archiveController.ExecuteWinRarExtractHere();
 

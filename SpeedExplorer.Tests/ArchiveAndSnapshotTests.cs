@@ -90,6 +90,35 @@ public sealed class ArchiveAndSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void DefaultArchiveBaseNameUsesFullFileNameWithoutOnlyFinalExtension()
+    {
+        string selectedFile = Path.Combine(_root, "release.final.txt");
+
+        Assert.Equal("release.final",
+            ArchivePathService.GetDefaultArchiveBaseName(new[] { selectedFile }, _root));
+    }
+
+    [Fact]
+    public void DefaultArchiveBaseNamePreservesFolderNameWithTrailingSeparator()
+    {
+        string folder = Path.Combine(_root, "folder.name");
+        Directory.CreateDirectory(folder);
+        string selectedFolder = folder + Path.DirectorySeparatorChar;
+
+        Assert.Equal("folder.name",
+            ArchivePathService.GetDefaultArchiveBaseName(new[] { selectedFolder }, _root));
+    }
+
+    [Fact]
+    public void DefaultArchiveBaseNameUsesCurrentFolderForMultipleSelections()
+    {
+        string currentDirectory = Path.Combine(_root, "current.folder");
+
+        Assert.Equal("current.folder",
+            ArchivePathService.GetDefaultArchiveBaseName(new[] { "a.txt", "b.txt" }, currentDirectory));
+    }
+
+    [Fact]
     public void NamedExtractionDestinationPreservesBaseNameAndUsesCurrentDirectory()
     {
         string currentDirectory = Path.Combine(_root, "current");

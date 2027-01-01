@@ -58,8 +58,7 @@ public partial class MainForm
             if (paths.Length == 0) return;
             if (string.IsNullOrEmpty(State.CurrentPath) || State.CurrentPath == ThisPcPath) return;
 
-            string archiveName = paths.Length == 1 ? Path.GetFileNameWithoutExtension(paths[0]) : Path.GetFileName(State.CurrentPath);
-            if (string.IsNullOrEmpty(archiveName) || archiveName == ":") archiveName = "archive";
+            string archiveName = ArchivePathService.GetDefaultArchiveBaseName(paths, State.CurrentPath);
 
             using var sfd = new SaveFileDialog
             {
@@ -74,6 +73,17 @@ public partial class MainForm
             if (sfd.ShowDialog(_owner) != DialogResult.OK) return;
 
             string output = sfd.FileName;
+            RunArchiveOperation("Create ZIP", "Archive Error",
+                (progress, token) => ZipArchiveService.CreateAsync(paths, output, CompressionLevel.Optimal, progress, token));
+        }
+
+        public void CreateZipFromSelectionImmediately()
+        {
+            var paths = _owner.GetSelectedPaths();
+            if (paths.Length == 0 || !CanUseCurrentFolder()) return;
+
+            string archiveName = ArchivePathService.GetDefaultArchiveBaseName(paths, State.CurrentPath);
+            string output = Path.Combine(State.CurrentPath, $"{archiveName}.zip");
             RunArchiveOperation("Create ZIP", "Archive Error",
                 (progress, token) => ZipArchiveService.CreateAsync(paths, output, CompressionLevel.Optimal, progress, token));
         }
@@ -155,6 +165,45 @@ public partial class MainForm
             catch (Exception ex)
             {
                 MessageBox.Show($"Failed to open WinRAR Add to archive dialog: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        public void ExecuteWinRarAddImmediately()
+        {
+            var paths = _owner.GetSelectedPaths();
+            if (paths.Length == 0 || !CanUseCurrentFolder()) return;
+
+            string winRarPath = GetWinRarPath();
+            if (string.IsNullOrEmpty(winRarPath))
+            {
+                MessageBox.Show("WinRAR not found on this system.", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string archiveBaseName = ArchivePathService.GetDefaultArchiveBaseName(paths, State.CurrentPath);
+            string archivePath = Path.Combine(State.CurrentPath, $"{archiveBaseName}.rar");
+
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = winRarPath,
+                    WorkingDirectory = State.CurrentPath,
+                    UseShellExecute = true
+                };
+                startInfo.ArgumentList.Add("a");
+                startInfo.ArgumentList.Add("-ep1");
+                startInfo.ArgumentList.Add("-r");
+                startInfo.ArgumentList.Add(archivePath);
+                foreach (string path in paths)
+                    startInfo.ArgumentList.Add(path);
+
+                Process.Start(startInfo);
+                ScheduleRefresh();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to execute WinRAR: {ex.Message}", "WinRAR Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
