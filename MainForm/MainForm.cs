@@ -185,6 +185,14 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
 
     private int Scale(int pixels) => (int)(pixels * (CurrentDpi / 96.0));
     private int Unscale(int pixels) => (int)Math.Round(pixels * (96.0 / CurrentDpi));
+
+    private int GetLogicalFontHeight(string family, int logicalPointSize)
+    {
+        // The control font may already have been scaled by WinForms. Measure
+        // a temporary logical point font instead, so DPI is applied exactly once.
+        using var font = new Font(family, logicalPointSize, FontStyle.Regular, GraphicsUnit.Point);
+        return (int)Math.Ceiling(font.GetHeight(CurrentDpi));
+    }
     private static bool CanPersistFolderIconSizeForPath(string? path)
         => !string.IsNullOrWhiteSpace(path) &&
            !string.Equals(path, ThisPcPath, StringComparison.OrdinalIgnoreCase) &&
@@ -622,18 +630,48 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         {
             uint dpi = GetDpiForWindow(Handle);
             if (dpi != 0)
+            {
                 _lastScaleApplyDpi = dpi;
+                _lastScaleApplyDisplayKey = GetSidebarSplitDisplayKey();
+            }
         }
         _uiSettingsController.UpdateScale();
     }
 
     private uint _lastScaleApplyDpi;
+    private string? _lastScaleApplyDisplayKey;
+    private bool _displayMetricsRefreshQueued;
+
+    private void QueueDisplayMetricsRefresh()
+    {
+        if (!IsHandleCreated || IsDisposed || Disposing || _displayMetricsRefreshQueued)
+            return;
+
+        _displayMetricsRefreshQueued = true;
+        try
+        {
+            BeginInvoke((Action)(() =>
+            {
+                _displayMetricsRefreshQueued = false;
+                if (!IsHandleCreated || IsDisposed || Disposing)
+                    return;
+
+                _iconZoomController.CommitPendingZoomForDpiChange();
+                UpdateScale();
+            }));
+        }
+        catch (Exception ex)
+        {
+            _displayMetricsRefreshQueued = false;
+            Debug.WriteLine($"Display metrics refresh dispatch failed: {ex.Message}");
+        }
+    }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         _iconZoomController.CommitPendingZoomForDpiChange();
         base.OnDpiChanged(e);
-        UpdateScale();
+        QueueDisplayMetricsRefresh();
         QueueMaximizedBoundsRefresh(forceFullscreenReapply: true);
         QueueSidebarSplitRestore();
     }
@@ -931,15 +969,19 @@ public partial class MainForm : Form, IFileOperationsHost, IShellActionsHost, IO
         if (IsDisposed || Disposing)
             return;
 
-        // Only re-scale when the active monitor's DPI actually changed since
-        // the last application (e.g. the window sat in the tray across a
-        // display switch). Re-running UpdateScale otherwise needlessly
-        // relayouts and invalidates the whole window right before it is shown.
+        // Re-scale when either the DPI or the display resolution changed since
+        // the last application. This also covers a tray/preloaded window that
+        // stayed alive across a display switch.
         if (IsHandleCreated)
         {
             uint dpi = GetDpiForWindow(Handle);
-            if (dpi != 0 && dpi == _lastScaleApplyDpi)
-                return;
+            if (dpi != 0)
+            {
+                string displayKey = GetSidebarSplitDisplayKey();
+                if (dpi == _lastScaleApplyDpi &&
+                    string.Equals(displayKey, _lastScaleApplyDisplayKey, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
         }
 
         UpdateScale();

@@ -251,7 +251,9 @@ public partial class MainForm
             };
 
             int configuredHeight = _owner.Scale(Math.Clamp(AppSettings.Current.ListViewRowHeight, 16, 48));
-            int textHeight = (int)Math.Ceiling(listView.Font.GetHeight(listView.DeviceDpi));
+            int textHeight = _owner.GetLogicalFontHeight(
+                FontFamilyCatalog.ResolveTextFamily(AppSettings.Current.TextFontFamily),
+                Math.Clamp(AppSettings.Current.FontSize, 8, 24));
             int iconHeight = _owner._smallIcons.ImageSize.Height;
             // ImageList.ImageSize accepts dimensions only from 1 through 256.
             // DPI-scaled row heights can exceed that framework limit.

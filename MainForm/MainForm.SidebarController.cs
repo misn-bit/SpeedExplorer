@@ -23,6 +23,8 @@ public partial class MainForm
         private readonly HashSet<string> _sidebarImageKeysInUse = new(StringComparer.OrdinalIgnoreCase);
         private int _sidebarImageSize;
         private bool _sidebarImageColored;
+        private int _appliedSidebarFontSize;
+        private string _appliedSidebarFontFamily = "";
         private Font? _emojiFont;
         private string? _emojiFontKey;
 
@@ -55,6 +57,8 @@ public partial class MainForm
         public SidebarController(MainForm owner)
         {
             _owner = owner;
+            _appliedSidebarFontSize = Math.Clamp(AppSettings.Current.SidebarFontSize, 8, 24);
+            _appliedSidebarFontFamily = FontFamilyCatalog.ResolveTextFamily(AppSettings.Current.SidebarFontFamily);
         }
 
         public TreeView CreateSidebar(ContextMenuStrip contextMenu)
@@ -253,14 +257,30 @@ public partial class MainForm
             var settings = AppSettings.Current;
             string family = FontFamilyCatalog.ResolveTextFamily(settings.SidebarFontFamily);
             int size = Math.Clamp(settings.SidebarFontSize, 8, 24);
-            if (!string.Equals(tree.Font.FontFamily.Name, family, StringComparison.OrdinalIgnoreCase) ||
-                Math.Abs(tree.Font.Size - size) > 0.01f)
+            bool fontChanged = _appliedSidebarFontSize != size ||
+                               !string.Equals(_appliedSidebarFontFamily, family, StringComparison.OrdinalIgnoreCase);
+            if (fontChanged)
             {
                 var previousFont = tree.Font;
                 tree.Font = new Font(family, size, previousFont.Style, previousFont.Unit);
-                previousFont.Dispose();
+                _appliedSidebarFontSize = size;
+                _appliedSidebarFontFamily = family;
+                // WinForms can still be using the previous font as its scaled
+                // font during a DPI transition, so do not dispose it here.
             }
 
+            UpdateItemHeightForDpi();
+            tree.Invalidate();
+        }
+
+        public void RefreshForDpi()
+        {
+            if (_tree is not { IsDisposed: false } tree)
+                return;
+
+            // Rebuild the sidebar image list at the new physical icon size and
+            // reassign node image keys before recalculating the row height.
+            PopulateSidebar();
             UpdateItemHeightForDpi();
             tree.Invalidate();
         }
@@ -270,9 +290,11 @@ public partial class MainForm
             if (_tree is not { IsDisposed: false } tree)
                 return;
 
-            int textHeight = (int)Math.Ceiling(tree.Font.GetHeight(tree.DeviceDpi));
+            int textHeight = _owner.GetLogicalFontHeight(
+                FontFamilyCatalog.ResolveTextFamily(AppSettings.Current.SidebarFontFamily),
+                Math.Clamp(AppSettings.Current.SidebarFontSize, 8, 24));
             int configuredHeight = _owner.Scale(Math.Clamp(AppSettings.Current.SidebarRowHeight, 16, 48));
-            int iconHeight = tree.ImageList?.ImageSize.Height ?? 0;
+            int iconHeight = tree.ImageList?.ImageSize.Height ?? _sidebarImageSize;
             tree.ItemHeight = Math.Max(configuredHeight, Math.Max(textHeight, iconHeight));
         }
 
@@ -739,7 +761,7 @@ public partial class MainForm
                 return;
             }
 
-            int size = Math.Max(16, _owner.Scale(16));
+            int size = Math.Clamp(Math.Max(16, _owner.Scale(16)), 16, MaxImageListIconSize);
             if (_sidebarSystemImages != null &&
                 _sidebarImageSize == size &&
                 _sidebarImageColored == settings.UseColoredSidebarIcons)

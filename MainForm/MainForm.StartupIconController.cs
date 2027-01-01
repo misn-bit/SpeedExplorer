@@ -177,6 +177,8 @@ public partial class MainForm
 
         public ImageList CreateIconList(int size)
         {
+            // ImageList dimensions are limited to 1..256 physical pixels.
+            size = Math.Clamp(size, 1, MaxImageListIconSize);
             var list = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
 
             // Add default internal icons (fallback).

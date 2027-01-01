@@ -57,8 +57,10 @@ public partial class MainForm
             _owner._titleBar.Height = _owner.Scale(LogicalTitleBarHeight);
             _owner._layoutController.UpdateNavLayoutForDpi();
 
-            // 3. Scale Sidebar
-            _owner._sidebarController.UpdateItemHeightForDpi();
+            // Fonts are intentionally left to WinForms' point-font DPI scaling.
+            // Recreating them here can double-scale fonts in a new window.
+            // 3. Scale Sidebar icons and row height
+            _owner._sidebarController.RefreshForDpi();
 
             // 4. Scale ListView Columns & Tiles
             if (_owner.IsTileView)
@@ -158,6 +160,7 @@ public partial class MainForm
                 _owner._listView.EndUpdate();
             }
             _owner._sidebarController.PopulateSidebar(); // Refresh sidebar to apply visibility changes
+            _owner._sidebarController.UpdateItemHeightForDpi();
             if (_owner._splitContainer != null)
             {
                 _owner._splitContainer.Panel1Collapsed = !s.ShowSidebar;

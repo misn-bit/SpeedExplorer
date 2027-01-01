@@ -47,6 +47,7 @@ public partial class MainForm
         base.WndProc(ref m);
         if (m.Msg == WM_DISPLAYCHANGE)
         {
+            QueueDisplayMetricsRefresh();
             QueueMaximizedBoundsRefresh(forceFullscreenReapply: true);
             QueueSidebarSplitRestore();
         }
