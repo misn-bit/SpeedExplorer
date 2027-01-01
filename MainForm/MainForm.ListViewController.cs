@@ -253,9 +253,14 @@ public partial class MainForm
             int configuredHeight = _owner.Scale(Math.Clamp(AppSettings.Current.ListViewRowHeight, 16, 48));
             int textHeight = (int)Math.Ceiling(listView.Font.GetHeight(listView.DeviceDpi));
             int iconHeight = _owner._smallIcons.ImageSize.Height;
-            var imageSize = new Size(
+            // ImageList.ImageSize accepts dimensions only from 1 through 256.
+            // DPI-scaled row heights can exceed that framework limit.
+            var imageSize = ListViewRowSizing.ResolveImageSize(
                 _owner._smallIcons.ImageSize.Width,
-                Math.Max(configuredHeight, Math.Max(textHeight, iconHeight)));
+                configuredHeight,
+                textHeight,
+                iconHeight,
+                MaxImageListIconSize);
 
             if (_detailsRowSizingImageList.ImageSize != imageSize || _detailsRowSizingImageList.Images.Count == 0)
             {
