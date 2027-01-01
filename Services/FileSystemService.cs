@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.IO.Enumeration;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -60,6 +62,57 @@ public class FileSystemService
     // Rate-limit intermediate notifications so a match-heavy tree cannot starve it.
     private const int SearchResultPublishIntervalMs = 150;
     private const int SearchProgressPublishIntervalMs = 250;
+    private const int NavigationRawBufferSize = 64 * 1024;
+
+    private static EnumerationOptions CreateRawEnumerationOptions(int bufferSize) => new()
+    {
+        // Match DirectoryInfo's parameterless enumeration compatibility options.
+        MatchType = MatchType.Win32,
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        BufferSize = bufferSize
+    };
+
+    private static FileItem CreateRawFileItem(ref FileSystemEntry entry)
+    {
+        string fullPath = entry.ToFullPath();
+        string name = entry.FileName.ToString();
+        bool isDirectory = entry.IsDirectory;
+
+        try
+        {
+            return new FileItem
+            {
+                FullPath = fullPath,
+                Name = name,
+                IsDirectory = isDirectory,
+                Size = isDirectory ? 0 : entry.Length,
+                DateModified = entry.LastWriteTimeUtc.LocalDateTime,
+                DateCreated = entry.CreationTimeUtc.LocalDateTime,
+                Extension = isDirectory ? "" : GetRawItemExtension(fullPath)
+            };
+        }
+        catch
+        {
+            // Match the existing per-item skip behavior for metadata failures.
+            return null!;
+        }
+    }
+
+    // FileSystemInfo.Extension scans FullPath backwards and stops at a separator.
+    private static string GetRawItemExtension(string fullPath)
+    {
+        int length = fullPath.Length;
+        for (int i = length; --i >= 0;)
+        {
+            char ch = fullPath[i];
+            if (ch == '.')
+                return fullPath.Substring(i, length - i);
+            if (ch == '\\' || ch == '/' || ch == Path.VolumeSeparatorChar)
+                break;
+        }
+        return string.Empty;
+    }
 
     private static bool ShouldPublishSearchUpdate(ref long lastPublishTick, int intervalMs)
     {
@@ -234,6 +287,42 @@ public class FileSystemService
             bool firstBatchSent = false;
             var dirInfo = new DirectoryInfo(path);
 
+            bool debug = AppSettings.Current.DebugNavigationLogging;
+            long dirPassMs = 0;
+            long filePassMs = 0;
+            TimeSpan dirMoveNext = TimeSpan.Zero;
+            TimeSpan dirCurrent = TimeSpan.Zero;
+            TimeSpan dirMetadata = TimeSpan.Zero;
+            TimeSpan fileMoveNext = TimeSpan.Zero;
+            TimeSpan fileCurrent = TimeSpan.Zero;
+            TimeSpan fileMetadata = TimeSpan.Zero;
+            long singlePassMs = 0;
+            long singleFlushMs = 0;
+            TimeSpan singleMoveNext = TimeSpan.Zero;
+            TimeSpan singleCurrent = TimeSpan.Zero;
+            TimeSpan singleTransform = TimeSpan.Zero;
+
+            FileItem CreateDirectoryItem(DirectoryInfo dir) => new FileItem
+            {
+                FullPath = dir.FullName,
+                Name = dir.Name,
+                IsDirectory = true,
+                DateModified = dir.LastWriteTime,
+                DateCreated = dir.CreationTime,
+                Extension = ""
+            };
+
+            FileItem CreateFileItem(FileInfo file) => new FileItem
+            {
+                FullPath = file.FullName,
+                Name = file.Name,
+                IsDirectory = false,
+                Size = file.Length,
+                DateModified = file.LastWriteTime,
+                DateCreated = file.CreationTime,
+                Extension = file.Extension
+            };
+
             void AddItem(FileItem item)
             {
                 items.Add(item);
@@ -250,58 +339,264 @@ public class FileSystemService
                 }
             }
 
+            FileItem CreateRawItemWithTiming(ref FileSystemEntry entry)
+            {
+                if (!debug)
+                    return CreateRawFileItem(ref entry);
+
+                var transformSw = Stopwatch.StartNew();
+                try { return CreateRawFileItem(ref entry); }
+                finally
+                {
+                    transformSw.Stop();
+                    singleTransform += transformSw.Elapsed;
+                }
+            }
+
+            void EnumerateWithTiming<T>(
+                IEnumerable<T> source,
+                Func<T, FileItem> createItem,
+                Action<FileItem> addItem,
+                ref TimeSpan moveNext,
+                ref TimeSpan current,
+                ref TimeSpan metadata,
+                ref long passMs)
+                where T : class
+            {
+                var pass = debug ? Stopwatch.StartNew() : null;
+                try
+                {
+                    using var enumerator = source.GetEnumerator();
+                    while (true)
+                    {
+                        T? item = null;
+                        bool hasNext;
+
+                        if (debug)
+                        {
+                            var move = Stopwatch.StartNew();
+                            try { hasNext = enumerator.MoveNext(); }
+                            finally
+                            {
+                                move.Stop();
+                                moveNext += move.Elapsed;
+                            }
+
+                            if (!hasNext)
+                                break;
+
+                            var currentSw = Stopwatch.StartNew();
+                            try { item = enumerator.Current; }
+                            finally
+                            {
+                                currentSw.Stop();
+                                current += currentSw.Elapsed;
+                            }
+                        }
+                        else
+                        {
+                            hasNext = enumerator.MoveNext();
+                            if (!hasNext)
+                                break;
+                            item = enumerator.Current;
+                        }
+
+                        ct.ThrowIfCancellationRequested();
+                        try
+                        {
+                            FileItem fileItem;
+                            if (debug)
+                            {
+                                var metadataSw = Stopwatch.StartNew();
+                                try { fileItem = createItem(item!); }
+                                finally
+                                {
+                                    metadataSw.Stop();
+                                    metadata += metadataSw.Elapsed;
+                                }
+                            }
+                            else
+                            {
+                                fileItem = createItem(item!);
+                            }
+                            addItem(fileItem);
+                        }
+                        catch { /* Skip inaccessible individual item */ }
+                    }
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    throw;
+                }
+                finally
+                {
+                    if (pass != null)
+                    {
+                        pass.Stop();
+                        passMs = pass.ElapsedMilliseconds;
+                    }
+                }
+            }
+
+            void EnumerateRawWithTiming(
+                IEnumerable<FileItem> source,
+                Action<FileItem> addItem,
+                ref TimeSpan moveNext,
+                ref TimeSpan current,
+                ref long passMs)
+            {
+                var pass = debug ? Stopwatch.StartNew() : null;
+                try
+                {
+                    using var enumerator = source.GetEnumerator();
+                    while (true)
+                    {
+                        FileItem? item = null;
+                        bool hasNext;
+
+                        if (debug)
+                        {
+                            var move = Stopwatch.StartNew();
+                            try { hasNext = enumerator.MoveNext(); }
+                            finally
+                            {
+                                move.Stop();
+                                moveNext += move.Elapsed;
+                            }
+
+                            if (!hasNext)
+                                break;
+
+                            var currentSw = Stopwatch.StartNew();
+                            try { item = enumerator.Current; }
+                            finally
+                            {
+                                currentSw.Stop();
+                                current += currentSw.Elapsed;
+                            }
+                        }
+                        else
+                        {
+                            hasNext = enumerator.MoveNext();
+                            if (!hasNext)
+                                break;
+                            item = enumerator.Current;
+                        }
+
+                        ct.ThrowIfCancellationRequested();
+                        if (item == null)
+                            continue;
+                        try { addItem(item); }
+                        catch { /* Skip inaccessible individual item */ }
+                    }
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    throw;
+                }
+                finally
+                {
+                    if (pass != null)
+                    {
+                        pass.Stop();
+                        passMs = pass.ElapsedMilliseconds;
+                    }
+                }
+            }
+
             if (!dirInfo.Exists)
                 throw new DirectoryNotFoundException($"Directory not found: {path}");
 
-            // Get directories first
-            try
+            List<FileItem> singlePassDirectories = new();
+            List<FileItem> singlePassFiles = new();
+
+            void AddSinglePassItem(FileItem item)
             {
-                foreach (var dir in dirInfo.EnumerateDirectories())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        AddItem(new FileItem
-                        {
-                            FullPath = dir.FullName,
-                            Name = dir.Name,
-                            IsDirectory = true,
-                            DateModified = dir.LastWriteTime,
-                            DateCreated = dir.CreationTime,
-                            Extension = ""
-                        });
-                    }
-                    catch { /* Skip inaccessible individual item */ }
-                }
-            }
-            catch (UnauthorizedAccessException) 
-            { 
-                throw; 
+                if (item.IsDirectory)
+                    singlePassDirectories.Add(item);
+                else
+                    singlePassFiles.Add(item);
             }
 
-            // Get files
-            try
+            if (onBatch == null)
             {
-                foreach (var file in dirInfo.EnumerateFiles())
+                // Raw find data is transformed inside MoveNext. Time that transform
+                // separately and keep the existing directories-first result order.
+                var rawEntries = new FileSystemEnumerable<FileItem>(
+                    dirInfo.FullName,
+                    CreateRawItemWithTiming,
+                    CreateRawEnumerationOptions(NavigationRawBufferSize));
+                EnumerateRawWithTiming(
+                    rawEntries,
+                    AddSinglePassItem,
+                    ref singleMoveNext,
+                    ref singleCurrent,
+                    ref singlePassMs);
+
+                var flush = debug ? Stopwatch.StartNew() : null;
+                try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    try
+                    items.AddRange(singlePassDirectories);
+                    items.AddRange(singlePassFiles);
+                }
+                finally
+                {
+                    if (flush != null)
                     {
-                        AddItem(new FileItem
-                        {
-                            FullPath = file.FullName,
-                            Name = file.Name,
-                            IsDirectory = false,
-                            Size = file.Length,
-                            DateModified = file.LastWriteTime,
-                            DateCreated = file.CreationTime,
-                            Extension = file.Extension
-                        });
+                        flush.Stop();
+                        singleFlushMs = flush.ElapsedMilliseconds;
                     }
-                    catch { /* Skip inaccessible individual item */ }
                 }
             }
-            catch (UnauthorizedAccessException) { throw; }
+            else
+            {
+                // Preserve streaming behavior for callers that supply onBatch.
+                EnumerateWithTiming(
+                    dirInfo.EnumerateDirectories(),
+                    CreateDirectoryItem,
+                    AddItem,
+                    ref dirMoveNext,
+                    ref dirCurrent,
+                    ref dirMetadata,
+                    ref dirPassMs);
+
+                EnumerateWithTiming(
+                    dirInfo.EnumerateFiles(),
+                    CreateFileItem,
+                    AddItem,
+                    ref fileMoveNext,
+                    ref fileCurrent,
+                    ref fileMetadata,
+                    ref filePassMs);
+            }
+
+            if (debug)
+            {
+                string debugPath = path.Replace("\r", "\\r").Replace("\n", "\\n");
+                if (onBatch == null)
+                {
+                    long moveNextMs = (long)singleMoveNext.TotalMilliseconds;
+                    long currentMs = (long)singleCurrent.TotalMilliseconds;
+                    long transformMs = (long)singleTransform.TotalMilliseconds;
+                    long moveNextExcludingTransformMs = Math.Max(0, moveNextMs - transformMs);
+                    NavigationDebugLogger.Log(
+                        $"FS_ENUM path=\"{debugPath}\" count={items.Count} mode=raw-single " +
+                        $"passMs={singlePassMs} moveNextMs={moveNextMs} transformMs={transformMs} moveNextExcludingTransformMs={moveNextExcludingTransformMs} currentMs={currentMs} flushMs={singleFlushMs}");
+                }
+                else
+                {
+                    long dirMoveNextMs = (long)dirMoveNext.TotalMilliseconds;
+                    long dirCurrentMs = (long)dirCurrent.TotalMilliseconds;
+                    long dirMetadataMs = (long)dirMetadata.TotalMilliseconds;
+                    long fileMoveNextMs = (long)fileMoveNext.TotalMilliseconds;
+                    long fileCurrentMs = (long)fileCurrent.TotalMilliseconds;
+                    long fileMetadataMs = (long)fileMetadata.TotalMilliseconds;
+                    NavigationDebugLogger.Log(
+                        $"FS_ENUM path=\"{debugPath}\" count={items.Count} mode=two-pass " +
+                        $"dirPassMs={dirPassMs} dirMoveNextMs={dirMoveNextMs} dirCurrentMs={dirCurrentMs} dirMetadataMs={dirMetadataMs} dirNonMetadataMs={Math.Max(0, dirPassMs - dirMetadataMs)} " +
+                        $"filePassMs={filePassMs} fileMoveNextMs={fileMoveNextMs} fileCurrentMs={fileCurrentMs} fileMetadataMs={fileMetadataMs} fileNonMetadataMs={Math.Max(0, filePassMs - fileMetadataMs)}");
+                }
+            }
 
             if (currentBatch is { Count: > 0 })
                 onBatch!(currentBatch);
